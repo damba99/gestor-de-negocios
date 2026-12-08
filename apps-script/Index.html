@@ -6,7 +6,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:ital,wght@0,400;0,700;1,400&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:ital,wght@0,400;0,700;1,400&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
 <style>
 :root {
   --tinta: #1F1A2B;
@@ -235,6 +235,10 @@ details summary { cursor: pointer; color: var(--ciruela); font-weight: 700; min-
   box-shadow: 0 8px 30px rgba(31,26,43,.3);
 }
 .aviso.ok { background: var(--verde); }
+#actualizando {
+  position: fixed; bottom: .8rem; left: .8rem; z-index: 70; background: var(--papel); color: var(--tinta-2);
+  border: 1px solid var(--linea); border-radius: 999px; padding: .3rem .9rem; font-size: .85rem; font-weight: 700;
+}
 .aviso.error { background: var(--rojo); }
 .ingreso-pagina { min-height: 100vh; display: grid; place-items: center; padding: 1.5rem; background: var(--ciruela-osc); }
 .ingreso-caja { background: var(--papel); border-radius: 20px; padding: 2rem; width: min(480px, 100%); }
@@ -320,18 +324,142 @@ function parseDinero(v) {
   return Number.isFinite(n) ? n : NaN;
 }
 
+// Acciones que cambian datos: después de cualquiera, lo guardado en pantalla se considera viejo.
+const ESCRIBEN = ['configurar', 'guardarNegocio', 'guardar', 'guardarUsuario', 'guardarProducto', 'ajustarStock', 'transferirStock',
+  'vender', 'anularVenta', 'comprar', 'abrirCaja', 'cerrarCaja', 'movimientoCaja', 'cambiarSucursal'];
+
 function api(accion, datos) {
   return new Promise((resolve, reject) => {
     google.script.run
       .withSuccessHandler((txt) => {
         const r = JSON.parse(txt);
-        if (r.ok) return resolve(r.data);
-        if (r.sesion) { guardarToken(''); E.yo = null; setTimeout(iniciar, 50); }
+        if (r.ok) {
+          if (ESCRIBEN.includes(accion)) {
+            E.ultimaEscritura = Date.now();
+            // Pone al día por detrás las otras pantallas, así al entrar ya están actualizadas.
+            setTimeout(() => { if (E.yo) precargarPantallas(); }, 150);
+          }
+          return resolve(r.data);
+        }
+        if (r.sesion) { cerrarSesionLocal(); setTimeout(iniciar, 50); }
         reject(new Error(r.error));
       })
       .withFailureHandler(() => reject(new Error('No se pudo conectar. Revise la conexión a internet e intente de nuevo.')))
       .api(accion, E.token, datos || {});
   });
+}
+
+// ---------------------------------------------------------------------
+// Datos guardados en el navegador: cada pantalla se muestra AL INSTANTE con lo último
+// que se vio, y por detrás se pide lo nuevo. Si cambió algo, la pantalla se actualiza sola.
+// ---------------------------------------------------------------------
+const MEMO = {};
+const EN_CURSO = {};
+let pedidosAtras = 0;
+const FRESCO_MS = 4000;
+
+function claveDatos(accion, datos) {
+  return 'gn_c_' + (E.yo ? E.yo.usuario.id + '_' + E.yo.sucursalId : '0') + '_' + accion + '_' + JSON.stringify(datos || {});
+}
+function leerDatos(k) {
+  if (MEMO[k]) return MEMO[k];
+  try { const raw = localStorage.getItem(k); if (raw) return (MEMO[k] = JSON.parse(raw)); } catch (e) {}
+  return null;
+}
+function guardarDatos(k, data) {
+  const v = { t: Date.now(), data };
+  MEMO[k] = v;
+  try { localStorage.setItem(k, JSON.stringify(v)); }
+  catch (e) { borrarDatosGuardados(); try { localStorage.setItem(k, JSON.stringify(v)); } catch (e2) {} }
+}
+function borrarDatosGuardados() {
+  Object.keys(MEMO).forEach((k) => delete MEMO[k]);
+  try { Object.keys(localStorage).filter((k) => k.startsWith('gn_c_')).forEach((k) => localStorage.removeItem(k)); } catch (e) {}
+}
+function cerrarSesionLocal() {
+  guardarToken('');
+  E.yo = null;
+  E.carrito = [];
+  borrarDatosGuardados();
+  try { localStorage.removeItem('gn_yo'); } catch (e) {}
+}
+
+function indicadorActualizando(delta) {
+  pedidosAtras = Math.max(0, pedidosAtras + delta);
+  let el = $('#actualizando');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'actualizando';
+    el.setAttribute('role', 'status');
+    el.textContent = 'Actualizando…';
+    document.body.appendChild(el);
+  }
+  el.hidden = pedidosAtras === 0;
+}
+
+/**
+ * Devuelve los datos de una consulta lo más rápido posible:
+ *  - si ya están guardados, los devuelve al instante y, si son viejos, pide los nuevos por detrás
+ *    (cuando llegan distintos, llama a alCambiar para redibujar);
+ *  - con fresco = true espera la respuesta del servidor (se usa justo después de guardar algo).
+ */
+async function datosRapidos(accion, datos, alCambiar, fresco = false) {
+  const k = claveDatos(accion, datos);
+  const c = !fresco && leerDatos(k);
+  if (c) {
+    const viejo = Date.now() - c.t > FRESCO_MS || c.t < (E.ultimaEscritura || 0);
+    if (viejo) refrescarDatos(k, accion, datos, c, alCambiar);
+    return c.data;
+  }
+  const data = await api(accion, datos);
+  guardarDatos(k, data);
+  return data;
+}
+
+function refrescarDatos(k, accion, datos, viejo, alCambiar) {
+  if (EN_CURSO[k]) return EN_CURSO[k];
+  indicadorActualizando(1);
+  EN_CURSO[k] = api(accion, datos)
+    .then((d) => {
+      guardarDatos(k, d);
+      if (alCambiar && (!viejo || JSON.stringify(d) !== JSON.stringify(viejo.data))) alCambiar(d);
+      return d;
+    })
+    .catch(() => null)
+    .finally(() => { delete EN_CURSO[k]; indicadorActualizando(-1); });
+  return EN_CURSO[k];
+}
+
+/** Redibuja la pantalla actual con los datos nuevos, salvo que la persona esté escribiendo o con una ventana abierta. */
+function repintarSiSePuede(vista) {
+  return () => {
+    if (E.vistaActual !== vista || $('.capa')) return;
+    const activo = document.activeElement;
+    if (activo && activo.closest && activo.closest('#principal') && /INPUT|TEXTAREA|SELECT/.test(activo.tagName)) return;
+    const main = $('#principal');
+    if (main) VISTAS[vista](main).catch(() => {});
+  };
+}
+
+/** Pide por detrás los datos de las pantallas principales, así al tocar el menú aparecen al instante. */
+function precargarPantallas() {
+  const pedidos = [['pantallaVender', {}], ['caja', {}], ['ventas', filtro('ventas')], ['inventario', {}],
+    ['productos', { todos: E.yo.esAdmin }]];
+  if (E.yo.esAdmin) pedidos.unshift(['tablero', filtro('inicio', 'mes')]);
+  if (E.yo.esAdmin) pedidos.push(['listar', { tabla: 'proveedores' }], ['compras', filtro('compras', 'mes')]);
+  pedidos.push(['listar', { tabla: 'clientes', todos: E.yo.esAdmin }]);
+  let i = 0;
+  const siguiente = () => {
+    if (i >= pedidos.length || !E.yo) return;
+    const [accion, datos] = pedidos[i++];
+    const k = claveDatos(accion, datos);
+    const c = leerDatos(k);
+    if (c && Date.now() - c.t < 60000 && c.t >= (E.ultimaEscritura || 0)) return siguiente();
+    refrescarDatos(k, accion, datos, c, null).then(siguiente);
+  };
+  // Dos a la vez, para no trabar las acciones de la persona.
+  siguiente();
+  siguiente();
 }
 
 let temporizadorAviso;
@@ -508,19 +636,49 @@ function textoPeriodo(f) {
 // =====================================================================
 // Inicio, ingreso y estructura
 // =====================================================================
+function leerYoGuardado() { try { return JSON.parse(localStorage.getItem('gn_yo') || 'null'); } catch (e) { return null; } }
+function guardarYo(yo) { E.yo = yo; try { localStorage.setItem('gn_yo', JSON.stringify(yo)); } catch (e) {} }
+
+/** Entra al sistema con los datos del usuario ya conocidos y precarga las pantallas. */
+function entrar(yo, vistaInicial) {
+  guardarYo(yo);
+  if (vistaInicial) location.hash = vistaInicial;
+  else if (!location.hash) location.hash = yo.esAdmin ? '#inicio' : '#vender';
+  dibujarMarco();
+  mostrarVista();
+  setTimeout(precargarPantallas, 300);
+}
+
 async function iniciar() {
   const app = $('#app');
   try {
+    // Con sesión guardada: se abre AL INSTANTE con lo último conocido y se confirma por detrás.
+    const guardado = E.token && leerYoGuardado();
+    if (guardado) {
+      entrar(guardado);
+      api('yo').then((yo) => {
+        if (JSON.stringify(yo) === JSON.stringify(E.yo)) return;
+        const cambioSucursal = !E.yo || yo.sucursalId !== E.yo.sucursalId;
+        guardarYo(yo);
+        dibujarMarco();
+        if (cambioSucursal) E.carrito = [];
+        mostrarVista();
+      }).catch(() => {});
+      return;
+    }
     if (E.token) {
-      try { E.yo = await api('yo'); } catch (e) { E.yo = null; }
+      try { const yo = await api('yo'); return entrar(yo); } catch (e) { /* sigue al ingreso */ }
     }
-    if (!E.yo) {
-      const est = await api('estado');
-      return est.configurado ? pantallaIngreso(est.negocio) : pantallaConfigurar();
+    let est = null;
+    try { est = JSON.parse(localStorage.getItem('gn_estado') || 'null'); } catch (e) {}
+    const mostrar = (x) => (x.configurado ? pantallaIngreso(x.negocio) : pantallaConfigurar());
+    const pedir = api('estado').then((x) => { try { localStorage.setItem('gn_estado', JSON.stringify(x)); } catch (e) {} return x; });
+    if (est) {
+      mostrar(est);
+      pedir.then((x) => { if (!E.yo && JSON.stringify(x) !== JSON.stringify(est) && !$('#f-ingreso input:focus')) mostrar(x); }).catch(() => {});
+      return;
     }
-    if (!location.hash) location.hash = E.yo.esAdmin ? '#inicio' : '#vender';
-    dibujarMarco();
-    mostrarVista();
+    return mostrar(await pedir);
   } catch (e) {
     app.innerHTML = `<div class="ingreso-pagina"><div class="ingreso-caja"><h1>No se pudo abrir</h1><p>${esc(e.message)}</p><button class="boton principal" onclick="iniciar()">Intentar de nuevo</button></div></div>`;
   }
@@ -542,9 +700,10 @@ function pantallaIngreso(negocio) {
     if (!d.usuario || !d.clave) return aviso('Escriba el usuario y la contraseña.', 'error');
     await conBoton($('button[type=submit]', f), async () => {
       const r = await api('ingresar', d);
+      borrarDatosGuardados();
       guardarToken(r.token);
       location.hash = '';
-      await iniciar();
+      entrar(r.yo);
     }, 'Ingresando…').catch(() => {});
   };
 }
@@ -566,9 +725,9 @@ function pantallaConfigurar() {
     ev.preventDefault();
     await conBoton($('button[type=submit]', f), async () => {
       const r = await api('configurar', leerForm(f));
+      borrarDatosGuardados();
       guardarToken(r.token);
-      location.hash = '#inicio';
-      await iniciar();
+      entrar(r.yo, '#inicio');
     }, 'Preparando…').catch(() => {});
   };
 }
@@ -609,16 +768,18 @@ function dibujarMarco() {
   };
   $('#btn-salir').onclick = async () => {
     if (!(await confirmar('¿Quiere salir del sistema?', 'Sí, salir'))) return;
-    try { await api('salir'); } catch (e) {}
-    guardarToken(''); E.yo = null; E.carrito = []; location.hash = '';
+    api('salir').catch(() => {});
+    cerrarSesionLocal();
+    location.hash = '';
     iniciar();
   };
   const sel = $('#sel-suc');
   if (sel) sel.onchange = async () => {
     try {
-      await api('cambiarSucursal', { sucursal_id: Number(sel.value) });
-      E.yo = await api('yo');
+      sel.disabled = true;
+      guardarYo(await api('cambiarSucursal', { sucursal_id: Number(sel.value) }));
       E.carrito = [];
+      setTimeout(precargarPantallas, 300);
       dibujarMarco();
       mostrarVista();
       aviso('Ahora está trabajando en ' + sucursalActual().nombre, 'ok');
@@ -634,6 +795,7 @@ async function mostrarVista() {
   if (!item || (item.admin && !E.yo.esAdmin)) id = 'vender';
   $$('.nav a').forEach((a) => { if (a.dataset.vista === id) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
   $('#riel')?.classList.remove('abierto');
+  E.vistaActual = id;
   const main = $('#principal');
   main.innerHTML = cargando();
   try { await VISTAS[id](main); }
@@ -650,10 +812,12 @@ document.addEventListener('click', (e) => {
 // =====================================================================
 // VENDER
 // =====================================================================
-VISTAS.vender = async (main) => {
-  const [prods, caja, clientes] = await Promise.all([api('productos'), api('caja'), api('listar', { tabla: 'clientes' })]);
+VISTAS.vender = async (main, op = {}) => {
+  const datos = await datosRapidos('pantallaVender', {}, actualizarVender, op.fresco);
+  const prods = datos.productos;
   E.prods = prods;
-  E.clientes = clientes;
+  E.clientes = datos.clientes;
+  const caja = { turno: datos.cajaAbierta };
   E.carrito = E.carrito.map((l) => { const p = prods.find((x) => x.id === l.id); return p ? { ...p, cantidad: Math.min(l.cantidad, Math.max(p.stock, 0)) } : null; }).filter((l) => l && l.cantidad > 0);
   const pv = E.pv;
   main.innerHTML = `
@@ -678,6 +842,27 @@ VISTAS.vender = async (main) => {
   dibujarGrilla();
   dibujarTicket();
 };
+
+/** Llegaron datos nuevos para vender (stock, clientes, caja): se actualiza sin tocar la venta en curso. */
+function actualizarVender(d) {
+  if (E.vistaActual !== 'vender' || $('.capa')) return;
+  E.prods = d.productos;
+  E.clientes = d.clientes;
+  E.carrito = E.carrito.map((l) => { const p = d.productos.find((x) => x.id === l.id); return p ? { ...p, cantidad: Math.min(l.cantidad, Math.max(p.stock, 0)) } : null; }).filter((l) => l && l.cantidad > 0);
+  const banda = $('#principal .banda.alerta');
+  if (d.cajaAbierta && banda) banda.remove();
+  dibujarGrilla();
+  const activo = document.activeElement;
+  if (!(activo && activo.closest && activo.closest('#ticket'))) dibujarTicket();
+}
+
+/** Después de cobrar: se descuenta el stock en pantalla con lo que devolvió el servidor, sin volver a pedir todo. */
+function aplicarVentaLocal(venta) {
+  const k = claveDatos('pantallaVender', {});
+  const c = leerDatos(k);
+  E.prods.forEach((p) => { if (venta.stock && p.id in venta.stock) p.stock = venta.stock[p.id]; });
+  if (c) guardarDatos(k, { ...c.data, productos: E.prods, clientes: E.clientes });
+}
 
 function filtrarProductos(lista, q, genero) {
   const t = sinTildes(q).trim().split(/\s+/).filter(Boolean);
@@ -799,7 +984,11 @@ function dibujarTicket() {
   });
   $('#t-nuevo-cli').onclick = async () => {
     const c = await editarRegistro('clientes', null);
-    if (c) { E.clientes = await api('listar', { tabla: 'clientes' }); pv.cliente_id = String(c.id); dibujarTicket(); }
+    if (c) {
+      E.clientes = [...E.clientes, c].sort((a, b) => String(a.nombre).localeCompare(String(b.nombre), 'es'));
+      pv.cliente_id = String(c.id);
+      dibujarTicket();
+    }
   };
   const vaciar = $('#t-vaciar');
   if (vaciar) vaciar.onclick = async () => {
@@ -878,7 +1067,9 @@ async function cobrar() {
   const paga = parseDinero(E.pv.pagaCon);
   const vuelto = E.pv.metodo === 'Efectivo' && paga > venta.total ? paga - venta.total : 0;
   reiniciarVenta();
-  VISTAS.vender($('#principal')).catch((e) => aviso(e.message, 'error'));
+  aplicarVentaLocal(venta);
+  dibujarGrilla();
+  dibujarTicket();
   await modal({
     titulo: '✅ Venta guardada',
     cuerpo: `<div class="resultado"><p>Venta número ${venta.id}</p><p class="grande">${dinero(venta.total)}</p>
@@ -902,9 +1093,9 @@ function imprimirVenta(v) {
 // =====================================================================
 // VENTAS HECHAS
 // =====================================================================
-VISTAS.ventas = async (main) => {
+VISTAS.ventas = async (main, op = {}) => {
   const f = filtro('ventas');
-  const lista = await api('ventas', f);
+  const lista = await datosRapidos('ventas', f, repintarSiSePuede('ventas'), op.fresco);
   const validas = lista.filter((v) => !v.anulada);
   const total = validas.reduce((s, v) => s + v.total, 0);
   main.innerHTML = `<div class="cabecera"><h1>Ventas hechas</h1></div>
@@ -919,14 +1110,14 @@ VISTAS.ventas = async (main) => {
       : '<div class="vacio"><p>No hay ventas en este período.</p></div>'}</div>`;
   conectarFiltros(main, f, () => VISTAS.ventas(main));
   $$('[data-venta]', main).forEach((tr) => {
-    const abrir = () => verVenta(Number(tr.dataset.venta), () => VISTAS.ventas(main));
+    const abrir = () => verVenta(Number(tr.dataset.venta), () => VISTAS.ventas(main, { fresco: true }));
     tr.onclick = abrir;
     tr.onkeydown = (e) => { if (e.key === 'Enter') abrir(); };
   });
 };
 
 async function verVenta(id, alCambiar) {
-  const v = await api('venta', { id }).catch((e) => aviso(e.message, 'error'));
+  const v = await datosRapidos('venta', { id }, null, true).catch((e) => aviso(e.message, 'error'));
   if (!v) return;
   const botones = [{ txt: 'Imprimir', accion: () => { imprimirVenta(v); return false; } }];
   if (E.yo.esAdmin && !v.anulada) botones.unshift({
@@ -955,8 +1146,8 @@ async function verVenta(id, alCambiar) {
 // =====================================================================
 // CAJA
 // =====================================================================
-VISTAS.caja = async (main) => {
-  const c = await api('caja');
+VISTAS.caja = async (main, op = {}) => {
+  const c = await datosRapidos('caja', {}, repintarSiSePuede('caja'), op.fresco);
   const t = c.turno;
   const suc = sucursalActual().nombre;
   let html = `<div class="cabecera"><h1>Caja de ${esc(suc)}</h1><button class="boton suave" id="btn-hist">Ver cierres anteriores</button></div>`;
@@ -992,7 +1183,7 @@ VISTAS.caja = async (main) => {
         <td class="num ${m.tipo === 'ingreso' ? 'mas' : 'menos'}">${m.tipo === 'ingreso' ? '+' : '−'} ${dinero(m.monto)}</td></tr>`).join('')}</tbody></table></div>` : '<p>Todavía no hay movimientos.</p>'}</div>
   </div>`;
   main.innerHTML = html;
-  const recargar = () => VISTAS.caja(main);
+  const recargar = () => VISTAS.caja(main, { fresco: true });
   $('#btn-hist').onclick = historialCaja;
   if (!t) {
     const f = $('#f-abrir');
@@ -1046,7 +1237,7 @@ VISTAS.caja = async (main) => {
 
 async function historialCaja() {
   const f = filtro('caja');
-  const lista = await api('historialCaja', { sucursal: E.yo.esAdmin ? f.sucursal : '' }).catch((e) => aviso(e.message, 'error'));
+  const lista = await datosRapidos('historialCaja', { sucursal: E.yo.esAdmin ? f.sucursal : '' }).catch((e) => aviso(e.message, 'error'));
   if (!lista) return;
   await modal({
     titulo: 'Cierres de caja anteriores', ancho: true,
@@ -1062,8 +1253,8 @@ async function historialCaja() {
 // =====================================================================
 // PERFUMES (productos)
 // =====================================================================
-VISTAS.productos = async (main) => {
-  const [prods, provs] = await Promise.all([api('productos', { todos: E.yo.esAdmin }), E.yo.esAdmin ? api('listar', { tabla: 'proveedores' }) : []]);
+VISTAS.productos = async (main, op = {}) => {
+  const [prods, provs] = await Promise.all([datosRapidos('productos', { todos: E.yo.esAdmin }, repintarSiSePuede('productos'), op.fresco), E.yo.esAdmin ? datosRapidos('listar', { tabla: 'proveedores' }) : []]);
   const f = E.filtros.productos = E.filtros.productos || { q: '', genero: '' };
   main.innerHTML = `<div class="cabecera"><h1>Perfumes y productos</h1>${E.yo.esAdmin ? '<button class="boton principal" id="btn-nuevo">＋ Nuevo perfume</button>' : ''}</div>
     <div class="filtros"><label style="flex:1;min-width:260px">Buscar<input type="search" id="p-buscar" value="${esc(f.q)}" placeholder="Nombre, marca o perfume original"></label>
@@ -1081,17 +1272,17 @@ VISTAS.productos = async (main) => {
       : `<div class="vacio"><p>${prods.length ? 'No se encontró ningún perfume con esa búsqueda.' : 'Todavía no hay perfumes cargados.'}</p>${!prods.length && E.yo.esAdmin ? '<button class="boton principal" id="btn-nuevo-2">Cargar el primer perfume</button>' : ''}</div>`;
     $$('[data-p]', main).forEach((tr) => {
       const p = prods.find((x) => x.id === Number(tr.dataset.p));
-      const abrir = () => (E.yo.esAdmin ? editarProducto(p, provs, () => VISTAS.productos(main)) : verProducto(p));
+      const abrir = () => (E.yo.esAdmin ? editarProducto(p, provs, () => VISTAS.productos(main, { fresco: true })) : verProducto(p));
       tr.onclick = abrir;
       tr.onkeydown = (e) => { if (e.key === 'Enter') abrir(); };
     });
     const n2 = $('#btn-nuevo-2');
-    if (n2) n2.onclick = () => editarProducto(null, provs, () => VISTAS.productos(main));
+    if (n2) n2.onclick = () => editarProducto(null, provs, () => VISTAS.productos(main, { fresco: true }));
   };
   $('#p-buscar').oninput = (e) => { f.q = e.target.value; dibujar(); };
   $$('[data-g]', main).forEach((b) => b.onclick = () => { f.genero = b.dataset.g; $$('[data-g]', main).forEach((x) => x.setAttribute('aria-pressed', String(x === b))); dibujar(); });
   const nuevo = $('#btn-nuevo');
-  if (nuevo) nuevo.onclick = () => editarProducto(null, provs, () => VISTAS.productos(main));
+  if (nuevo) nuevo.onclick = () => editarProducto(null, provs, () => VISTAS.productos(main, { fresco: true }));
   dibujar();
 };
 
@@ -1149,8 +1340,8 @@ function editarProducto(p, provs, alGuardar) {
 // =====================================================================
 // STOCK
 // =====================================================================
-VISTAS.stock = async (main) => {
-  const inv = await api('inventario');
+VISTAS.stock = async (main, op = {}) => {
+  const inv = await datosRapidos('inventario', {}, repintarSiSePuede('stock'), op.fresco);
   const f = E.filtros.stock = E.filtros.stock || { q: '', solo: '' };
   main.innerHTML = `<div class="cabecera"><h1>Stock por sucursal</h1></div>
     <div class="filtros"><label style="flex:1;min-width:260px">Buscar<input type="search" id="s-buscar" value="${esc(f.q)}" placeholder="Nombre del perfume"></label>
@@ -1166,7 +1357,7 @@ VISTAS.stock = async (main) => {
         ${inv.sucursales.length > 1 ? `<td class="num"><strong>${p.total}</strong></td>` : ''}</tr>`).join('')}</tbody></table></div>`
       : '<div class="vacio"><p>No hay perfumes para mostrar.</p></div>';
     $$('[data-s]', main).forEach((tr) => {
-      const abrir = () => accionesStock(inv.productos.find((x) => x.id === Number(tr.dataset.s)), inv.sucursales, () => VISTAS.stock(main));
+      const abrir = () => accionesStock(inv.productos.find((x) => x.id === Number(tr.dataset.s)), inv.sucursales, () => VISTAS.stock(main, { fresco: true }));
       tr.onclick = abrir;
       tr.onkeydown = (e) => { if (e.key === 'Enter') abrir(); };
     });
@@ -1179,7 +1370,7 @@ VISTAS.stock = async (main) => {
 async function accionesStock(p, sucursales, recargar) {
   const ops = sucursales.map((s) => [s.id, s.nombre]);
   const historial = async () => {
-    const movs = await api('movimientosStock', { producto_id: p.id });
+    const movs = await datosRapidos('movimientosStock', { producto_id: p.id }, null, true);
     return modal({
       titulo: 'Historial de ' + esc(p.nombre), ancho: true,
       cuerpo: movs.length ? `<div class="tabla-envoltura"><table><thead><tr><th>Fecha</th><th>Sucursal</th><th>Motivo</th><th>Quién</th><th class="num">Cambio</th></tr></thead>
@@ -1233,10 +1424,10 @@ async function accionesStock(p, sucursales, recargar) {
 // =====================================================================
 // COMPRAS
 // =====================================================================
-VISTAS.compras = async (main) => {
+VISTAS.compras = async (main, op = {}) => {
   if (E.compra) return dibujarNuevaCompra(main);
   const f = filtro('compras', 'mes');
-  const lista = await api('compras', f);
+  const lista = await datosRapidos('compras', f, repintarSiSePuede('compras'), op.fresco);
   const total = lista.reduce((s, c) => s + c.total, 0);
   main.innerHTML = `<div class="cabecera"><h1>Compras a proveedores</h1><button class="boton principal" id="btn-nueva">＋ Cargar una compra</button></div>
     ${filtrosHTML(f)}
@@ -1248,7 +1439,7 @@ VISTAS.compras = async (main) => {
   $('#btn-nueva').onclick = () => { E.compra = { items: [], proveedor_id: '', sucursal_id: E.yo.sucursalId, metodo_pago: 'Efectivo', caja: '1', notas: '' }; VISTAS.compras(main); };
   $$('[data-c]', main).forEach((tr) => {
     const abrir = async () => {
-      const c = await api('compra', { id: Number(tr.dataset.c) }).catch((e) => aviso(e.message, 'error'));
+      const c = await datosRapidos('compra', { id: Number(tr.dataset.c) }).catch((e) => aviso(e.message, 'error'));
       if (!c) return;
       modal({
         titulo: 'Compra N° ' + c.id,
@@ -1265,7 +1456,8 @@ VISTAS.compras = async (main) => {
 };
 
 async function dibujarNuevaCompra(main) {
-  const [prods, provs] = await Promise.all([api('productos'), api('listar', { tabla: 'proveedores' })]);
+  const [todos, provs] = await Promise.all([datosRapidos('productos', { todos: E.yo.esAdmin }), datosRapidos('listar', { tabla: 'proveedores' })]);
+  const prods = todos.filter((p) => p.activo);
   const c = E.compra;
   const total = () => c.items.reduce((s, i) => s + (parseDinero(i.costo) || 0) * (Number(i.cantidad) || 0), 0);
   main.innerHTML = `<div class="cabecera"><h1>Cargar una compra</h1><button class="boton suave" id="btn-volver">Volver sin guardar</button></div>
@@ -1329,7 +1521,7 @@ async function dibujarNuevaCompra(main) {
       await api('comprar', { ...d, items, registrar_en_caja: d.caja !== '0' });
       E.compra = null;
       aviso('Compra guardada. El stock se actualizó.', 'ok');
-      VISTAS.compras(main);
+      VISTAS.compras(main, { fresco: true });
     }).catch(() => {});
   };
   dibujarItems();
@@ -1376,10 +1568,10 @@ function editarRegistro(tabla, reg) {
 }
 
 function vistaRegistros(tabla) {
-  return async (main) => {
+  return async (main, op = {}) => {
     const R = REGISTROS[tabla];
     const puedeEditar = E.yo.esAdmin || tabla === 'clientes';
-    const lista = await api('listar', { tabla, todos: E.yo.esAdmin });
+    const lista = await datosRapidos('listar', { tabla, todos: E.yo.esAdmin }, repintarSiSePuede(tabla), op.fresco);
     const f = E.filtros[tabla] = E.filtros[tabla] || { q: '' };
     let extra = '';
     if (tabla === 'sucursales') extra = `<div class="panel"><h2>Nombre del negocio</h2><form id="f-negocio" class="con-boton" style="max-width:640px">
@@ -1400,8 +1592,10 @@ function vistaRegistros(tabla) {
       });
     };
     const refrescar = async () => {
-      if (tabla === 'sucursales') { E.yo = await api('yo'); dibujarMarco(); }
-      mostrarVista();
+      if (tabla === 'sucursales') { guardarYo(await api('yo')); dibujarMarco(); }
+      const m = $('#principal');
+      await VISTAS[tabla](m, { fresco: true }).catch((e) => aviso(e.message, 'error'));
+      $('.nav a').forEach((a) => { if (a.dataset.vista === tabla) a.setAttribute('aria-current', 'page'); });
     };
     $('#r-buscar').oninput = (e) => { f.q = e.target.value; dibujar(); };
     const nuevo = $('#btn-nuevo');
@@ -1421,8 +1615,8 @@ VISTAS.sucursales = vistaRegistros('sucursales');
 // =====================================================================
 // USUARIOS
 // =====================================================================
-VISTAS.usuarios = async (main) => {
-  const lista = await api('usuarios');
+VISTAS.usuarios = async (main, op = {}) => {
+  const lista = await datosRapidos('usuarios', {}, repintarSiSePuede('usuarios'), op.fresco);
   main.innerHTML = `<div class="cabecera"><h1>Usuarios</h1><button class="boton principal" id="btn-nuevo">＋ Nuevo usuario</button></div>
     <p>Cada persona que usa el sistema tiene su propio usuario. Así cada venta queda registrada con quién la hizo.</p>
     <div class="panel" style="padding:0"><div class="tabla-envoltura"><table><thead><tr><th>Nombre</th><th>Usuario</th><th>Permiso</th><th>Sucursal</th></tr></thead>
@@ -1448,7 +1642,7 @@ VISTAS.usuarios = async (main) => {
         d.activo = d.activo !== '0';
         await api('guardarUsuario', d);
         aviso('Usuario guardado.', 'ok');
-        VISTAS.usuarios(main);
+        VISTAS.usuarios(main, { fresco: true });
       },
     }],
   });
@@ -1463,9 +1657,9 @@ VISTAS.usuarios = async (main) => {
 // =====================================================================
 // RESUMEN (tablero)
 // =====================================================================
-VISTAS.inicio = async (main) => {
+VISTAS.inicio = async (main, op = {}) => {
   const f = filtro('inicio', 'mes');
-  const t = await api('tablero', f);
+  const t = await datosRapidos('tablero', f, repintarSiSePuede('inicio'), op.fresco);
   const balance = t.caja.ingresos - t.caja.egresos;
   const nombreSuc = f.sucursal && f.sucursal !== 'todas' ? (E.yo.sucursales.find((s) => String(s.id) === String(f.sucursal)) || {}).nombre : 'todas las sucursales';
   main.innerHTML = `<div class="cabecera"><h1>Resumen</h1><button class="boton verde" data-ir="vender">🛒 Ir a vender</button></div>

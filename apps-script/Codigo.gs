@@ -37,57 +37,84 @@ var ID_OPCIONAL = /^(.*_id|ml|usuario_apertura|usuario_cierre|anulada_por|monto_
 // Entrada de la aplicación web
 // =====================================================================
 
+// Cambie este número cuando se agreguen hojas o columnas: fuerza a revisar la planilla una vez.
+var VERSION_ESQUEMA = '3';
+
 function doGet() {
-  instalarHojas_();
+  var props = PropertiesService.getScriptProperties();
+  if (props.getProperty('esquema') !== VERSION_ESQUEMA) {
+    conLock_(function () {
+      instalarHojas_();
+      limpiarCache();
+      props.setProperty('esquema', VERSION_ESQUEMA);
+    });
+  }
+  var titulo = 'Gestor de negocios';
+  try { titulo = config_('negocio', titulo); } catch (e) { /* sigue con el título genérico */ }
   return HtmlService.createHtmlOutputFromFile('Index')
-    .setTitle(config_('negocio', 'Gestor de negocios'))
+    .setTitle(titulo)
     .addMetaTag('viewport', 'width=device-width, initial-scale=1');
 }
 
 /** Puede ejecutarse a mano desde el editor para crear las hojas. */
 function instalar() {
   instalarHojas_();
+  limpiarCache();
 }
 
+/** Menú en la planilla para forzar que la app vuelva a leer los datos. */
+function onOpen() {
+  SpreadsheetApp.getUi().createMenu('Gestor de negocios')
+    .addItem('Actualizar datos de la app', 'limpiarCache')
+    .addToUi();
+}
+
+/** Si alguien edita la planilla a mano, la app vuelve a leer esa hoja. */
+function onEdit(e) {
+  try { borrarCacheTabla_(e.range.getSheet().getName()); } catch (err) { /* nada */ }
+}
+
+// t: hojas que la acción va a usar; se traen todas juntas de la memoria rápida.
 var ACCIONES = {
-  estado: { publico: true, fn: estado_ },
-  configurar: { publico: true, escribe: true, fn: configurar_ },
-  ingresar: { publico: true, escribe: true, fn: ingresar_ },
-  salir: { fn: salir_ },
-  yo: { fn: yo_ },
-  cambiarSucursal: { admin: true, fn: cambiarSucursal_ },
-  guardarNegocio: { admin: true, escribe: true, fn: guardarNegocio_ },
+  estado: { publico: true, fn: estado_, t: ['Usuarios', 'Config'] },
+  configurar: { publico: true, escribe: true, fn: configurar_, t: ['Usuarios', 'Config', 'Sucursales'] },
+  ingresar: { publico: true, fn: ingresar_, t: ['Usuarios', 'Sucursales', 'Config'] },
+  salir: { fn: salir_, t: [] },
+  yo: { fn: yo_, t: ['Config'] },
+  cambiarSucursal: { admin: true, fn: cambiarSucursal_, t: ['Config'] },
+  guardarNegocio: { admin: true, escribe: true, fn: guardarNegocio_, t: ['Config'] },
 
-  listar: { fn: listar_ },
-  guardar: { escribe: true, fn: guardar_ },
+  listar: { fn: listar_, t: ['Clientes', 'Proveedores'] },
+  guardar: { escribe: true, fn: guardar_, t: ['Clientes', 'Proveedores'] },
 
-  usuarios: { admin: true, fn: listarUsuarios_ },
-  guardarUsuario: { admin: true, escribe: true, fn: guardarUsuario_ },
+  usuarios: { admin: true, fn: listarUsuarios_, t: [] },
+  guardarUsuario: { admin: true, escribe: true, fn: guardarUsuario_, t: [] },
 
-  productos: { fn: listarProductos_ },
-  guardarProducto: { admin: true, escribe: true, fn: guardarProducto_ },
+  productos: { fn: listarProductos_, t: ['Productos', 'Stock', 'Proveedores'] },
+  pantallaVender: { fn: pantallaVender_, t: ['Productos', 'Stock', 'Proveedores', 'Clientes', 'CajaTurnos'] },
+  guardarProducto: { admin: true, escribe: true, fn: guardarProducto_, t: ['Productos', 'Stock'], c: ['MovimientosStock'] },
 
-  inventario: { fn: inventario_ },
-  ajustarStock: { admin: true, escribe: true, fn: ajustarStock_ },
-  transferirStock: { admin: true, escribe: true, fn: transferirStock_ },
-  movimientosStock: { fn: movimientosStock_ },
+  inventario: { fn: inventario_, t: ['Productos', 'Stock'] },
+  ajustarStock: { admin: true, escribe: true, fn: ajustarStock_, t: ['Stock'], c: ['MovimientosStock'] },
+  transferirStock: { admin: true, escribe: true, fn: transferirStock_, t: ['Stock'], c: ['MovimientosStock'] },
+  movimientosStock: { fn: movimientosStock_, t: ['MovimientosStock'] },
 
-  vender: { escribe: true, fn: vender_ },
-  ventas: { fn: listarVentas_ },
-  venta: { fn: verVenta_ },
-  anularVenta: { admin: true, escribe: true, fn: anularVenta_ },
+  vender: { escribe: true, fn: vender_, t: ['Productos', 'Stock', 'Clientes', 'Config'], c: ['Ventas', 'VentaItems', 'MovimientosStock', 'CajaMovimientos'] },
+  ventas: { fn: listarVentas_, t: ['Ventas', 'VentaItems', 'Clientes'] },
+  venta: { fn: verVenta_, t: ['Ventas', 'VentaItems', 'Clientes', 'Config'] },
+  anularVenta: { admin: true, escribe: true, fn: anularVenta_, t: ['Ventas', 'VentaItems', 'Stock', 'Clientes', 'Config'], c: ['MovimientosStock', 'CajaMovimientos'] },
 
-  comprar: { admin: true, escribe: true, fn: comprar_ },
-  compras: { admin: true, fn: listarCompras_ },
-  compra: { admin: true, fn: verCompra_ },
+  comprar: { admin: true, escribe: true, fn: comprar_, t: ['Productos', 'Stock', 'Proveedores'], c: ['Compras', 'CompraItems', 'MovimientosStock', 'CajaMovimientos'] },
+  compras: { admin: true, fn: listarCompras_, t: ['Compras', 'CompraItems', 'Proveedores'] },
+  compra: { admin: true, fn: verCompra_, t: ['Compras', 'CompraItems', 'Proveedores'] },
 
-  caja: { fn: caja_ },
-  abrirCaja: { escribe: true, fn: abrirCaja_ },
-  cerrarCaja: { escribe: true, fn: cerrarCaja_ },
-  movimientoCaja: { escribe: true, fn: movimientoCajaManual_ },
-  historialCaja: { fn: historialCaja_ },
+  caja: { fn: caja_, t: ['CajaTurnos', 'CajaMovimientos'] },
+  abrirCaja: { escribe: true, fn: abrirCaja_, t: ['CajaTurnos'] },
+  cerrarCaja: { escribe: true, fn: cerrarCaja_, t: ['CajaTurnos', 'CajaMovimientos'] },
+  movimientoCaja: { escribe: true, fn: movimientoCajaManual_, t: [], c: ['CajaMovimientos'] },
+  historialCaja: { fn: historialCaja_, t: ['CajaTurnos'] },
 
-  tablero: { admin: true, fn: tablero_ }
+  tablero: { admin: true, fn: tablero_, t: ['Productos', 'Ventas', 'VentaItems', 'CajaMovimientos', 'Stock'] }
 };
 
 /** Única función que llama la pantalla. Devuelve texto JSON. */
@@ -95,19 +122,18 @@ function api(accion, token, datos) {
   try {
     var a = ACCIONES[accion];
     if (!a) throw aviso_('Acción desconocida.');
-    var lock = null;
-    if (a.escribe) {
-      lock = LockService.getScriptLock();
-      if (!lock.tryLock(30000)) throw aviso_('El sistema está ocupado. Intente de nuevo en unos segundos.');
-    }
+    if (a.escribe && !tomarLock_()) throw aviso_('El sistema está ocupado. Intente de nuevo en unos segundos.');
     try {
+      // Sesión y hojas necesarias en una sola consulta a la memoria rápida.
+      var tablas = (a.publico ? [] : ['Usuarios', 'Sucursales']).concat(a.t || []);
+      precargar_(tablas, a.publico ? null : token, a.c);
       var ctx = a.publico ? {} : sesion_(token);
       if (a.admin && !ctx.esAdmin) throw aviso_('Solo un administrador puede hacer esto.');
       var r = a.fn(datos || {}, ctx);
-      if (a.escribe) SpreadsheetApp.flush();
+      guardarCambios_();
       return JSON.stringify({ ok: true, data: r === undefined ? null : r });
     } finally {
-      if (lock) lock.releaseLock();
+      soltarLock_();
     }
   } catch (e) {
     if (e && e.aviso) return JSON.stringify({ ok: false, error: e.message, sesion: !!e.sesion });
@@ -131,7 +157,8 @@ function numero_(v) { var n = Number(String(v === undefined || v === null ? '' :
 function entero_(v) { return Math.trunc(numero_(v)); }
 function idONull_(v) { var n = entero_(v); return n > 0 ? n : null; }
 function redondear_(n) { return Math.round(n * 100) / 100; }
-function zona_() { return SpreadsheetApp.getActive().getSpreadsheetTimeZone() || Session.getScriptTimeZone(); }
+var _zona = null;
+function zona_() { return _zona || (_zona = Session.getScriptTimeZone() || 'America/Argentina/Buenos_Aires'); }
 function ahora_() { return Utilities.formatDate(new Date(), zona_(), 'yyyy-MM-dd HH:mm:ss'); }
 function hoy_() { return Utilities.formatDate(new Date(), zona_(), 'yyyy-MM-dd'); }
 function metodoValido_(m) { return METODOS.indexOf(m) >= 0 ? m : 'Efectivo'; }
@@ -174,14 +201,50 @@ function verificarClave_(clave, guardada) {
 // Acceso a las hojas (la "base de datos")
 // =====================================================================
 
-var _cache = {};
+// Cómo funciona, para que sea rápido:
+//  - Cada hoja se guarda también en la memoria rápida de Google (CacheService), en bloques de filas.
+//    Leer de ahí tarda milisegundos; leer la planilla tarda mucho más.
+//  - Todas las escrituras de una acción se juntan y se mandan al final, en una tanda por hoja.
+//  - Para agregar filas (ventas, movimientos) no hace falta leer la hoja entera:
+//    alcanza con saber cuántas filas tiene y el último número usado.
+
+var CACHE_PREFIJO = 'g3_';
+var CACHE_SEGUNDOS = 21600; // 6 horas, el máximo que permite Google
+var FILAS_POR_BLOQUE = { Productos: 25, Clientes: 60, Proveedores: 60 };
+var FILAS_POR_BLOQUE_DEF = 120;
+
+var _t = {};        // estado de cada hoja durante esta ejecución
+var _hojas = {};    // objetos Sheet ya buscados
+var _sesionCache = {};
+var _lock = null;
+
+function porBloque_(nombre) { return FILAS_POR_BLOQUE[nombre] || FILAS_POR_BLOQUE_DEF; }
+function cache_() { return CacheService.getScriptCache(); }
+function claveMeta_(nombre) { return CACHE_PREFIJO + 'm_' + nombre; }
+function claveBloque_(nombre, i) { return CACHE_PREFIJO + 'b_' + nombre + '_' + i; }
+
+function tomarLock_() {
+  if (_lock) return true;
+  var l = LockService.getScriptLock();
+  if (!l.tryLock(30000)) return false;
+  _lock = l;
+  return true;
+}
+function soltarLock_() {
+  if (_lock) { try { _lock.releaseLock(); } catch (e) { /* nada */ } _lock = null; }
+}
+function conLock_(fn) {
+  var propio = !_lock;
+  if (propio && !tomarLock_()) throw aviso_('El sistema está ocupado. Intente de nuevo en unos segundos.');
+  try { return fn(); } finally { if (propio) soltarLock_(); }
+}
 
 function instalarHojas_() {
   for (var nombre in ESQUEMA) {
     var h = hoja_(nombre);
     // Si una versión nueva agrega columnas al final, completa los títulos.
     var cols = ESQUEMA[nombre];
-    if (h.getLastColumn && h.getLastColumn() < cols.length) h.getRange(1, 1, 1, cols.length).setValues([cols]).setFontWeight('bold');
+    if (h.getLastColumn() < cols.length) h.getRange(1, 1, 1, cols.length).setValues([cols]).setFontWeight('bold');
   }
   var ss = SpreadsheetApp.getActive();
   var sobrante = ss.getSheetByName('Hoja 1') || ss.getSheetByName('Sheet1') || ss.getSheetByName('Hoja1');
@@ -189,6 +252,7 @@ function instalarHojas_() {
 }
 
 function hoja_(nombre) {
+  if (_hojas[nombre]) return _hojas[nombre];
   var ss = SpreadsheetApp.getActive();
   var h = ss.getSheetByName(nombre);
   if (!h) {
@@ -197,7 +261,18 @@ function hoja_(nombre) {
     h.getRange(1, 1, 1, cols.length).setValues([cols]).setFontWeight('bold');
     h.setFrozenRows(1);
   }
-  return h;
+  return (_hojas[nombre] = h);
+}
+
+/** Borra la memoria rápida de todas las hojas (también desde el menú de la planilla). */
+function limpiarCache() {
+  var claves = [];
+  for (var nombre in ESQUEMA) claves.push(claveMeta_(nombre));
+  cache_().removeAll(claves);
+}
+
+function borrarCacheTabla_(nombre) {
+  if (ESQUEMA[nombre]) cache_().remove(claveMeta_(nombre));
 }
 
 function convertir_(col, v) {
@@ -213,31 +288,134 @@ function convertir_(col, v) {
 function aCelda_(col, v) {
   if (COLUMNA_NUMERICA.test(col)) return v === null || v === undefined || v === '' ? '' : Number(v);
   var s = v === null || v === undefined ? '' : String(v);
-  // Evita que un texto que empieza con = + - @ se tome como fórmula.
-  return /^[=+\-@]/.test(s) ? "'" + s : s;
+  // El apóstrofo inicial hace que la planilla guarde el texto tal cual (sin volverlo fecha,
+  // número o fórmula). Google no lo muestra ni lo devuelve al leer.
+  return s === '' ? '' : "'" + s;
 }
 
-function formatos_(cols) {
-  return cols.map(function (c) {
-    if (!COLUMNA_NUMERICA.test(c)) return '@';
-    return /precio|subtotal|descuento|total|costo|monto|diferencia/.test(c) ? '#,##0.00' : '0';
+function aObjeto_(nombre, fila, i) {
+  var cols = ESQUEMA[nombre];
+  var o = { _i: i };
+  for (var j = 0; j < cols.length; j++) o[cols[j]] = fila[j] === undefined ? convertir_(cols[j], '') : fila[j];
+  return o;
+}
+
+function aFila_(nombre, o) {
+  return ESQUEMA[nombre].map(function (c) { return o[c] === undefined ? convertir_(c, '') : o[c]; });
+}
+
+function estado_t_(nombre) {
+  return _t[nombre] || (_t[nombre] = { filas: null, meta: null, base: 0, sucias: {}, nuevas: [] });
+}
+
+/**
+ * Trae de la memoria rápida, en una sola consulta, varias hojas y la sesión.
+ * Lo que no esté guardado se lee de la planilla (y se guarda para la próxima vez).
+ */
+function precargar_(nombres, token, colas) {
+  var faltan = [];
+  nombres.forEach(function (n) { if (!estado_t_(n).filas && faltan.indexOf(n) < 0) faltan.push(n); });
+  // "colas": hojas donde solo se agregan filas; alcanza con su resumen (cantidad y último número).
+  var soloMeta = (colas || []).filter(function (n) { var t = estado_t_(n); return !t.filas && !t.meta && faltan.indexOf(n) < 0; });
+  var claves = faltan.concat(soloMeta).map(claveMeta_);
+  if (token) claves.push(CACHE_PREFIJO + 's_' + token);
+  if (!claves.length) return;
+  var c = cache_();
+  var metas = c.getAll(claves);
+  if (token) _sesionCache[token] = metas[CACHE_PREFIJO + 's_' + token] || null;
+  soloMeta.forEach(function (n) {
+    var raw = metas[claveMeta_(n)];
+    if (raw) { var t = estado_t_(n); t.meta = JSON.parse(raw); t.base = t.meta.n; }
+    else faltan.push(n); // sin resumen guardado: se lee la hoja completa
   });
+  var bloques = [];
+  var conMeta = [];
+  faltan.forEach(function (n) {
+    var raw = metas[claveMeta_(n)];
+    if (!raw) return;
+    var meta = JSON.parse(raw);
+    estado_t_(n).meta = meta;
+    conMeta.push(n);
+    for (var i = 0; i * porBloque_(n) < meta.n; i++) bloques.push(claveBloque_(n, i));
+  });
+  var valores = bloques.length ? c.getAll(bloques) : {};
+  var sinCache = faltan.filter(function (n) { return conMeta.indexOf(n) < 0; });
+  conMeta.forEach(function (n) {
+    var t = estado_t_(n), filas = [], ok = true;
+    for (var i = 0; i * porBloque_(n) < t.meta.n; i++) {
+      var raw = valores[claveBloque_(n, i)];
+      if (!raw) { ok = false; break; }
+      Array.prototype.push.apply(filas, JSON.parse(raw));
+    }
+    if (ok && filas.length === t.meta.n) {
+      t.filas = filas.map(function (f, i) { return aObjeto_(n, f, i); });
+      t.base = t.filas.length;
+    } else {
+      sinCache.push(n);
+    }
+  });
+  if (sinCache.length) conLock_(function () { sinCache.forEach(leerDeHoja_); });
 }
 
-function leer_(nombre) {
-  if (_cache[nombre]) return _cache[nombre];
+/** Lee la hoja completa desde la planilla y la deja en la memoria rápida. */
+function leerDeHoja_(nombre) {
   var h = hoja_(nombre);
   var cols = ESQUEMA[nombre];
   var n = h.getLastRow() - 1;
   var valores = n > 0 ? h.getRange(2, 1, n, cols.length).getValues() : [];
-  var filas = [];
-  for (var i = 0; i < valores.length; i++) {
-    var o = { _fila: i + 2 };
-    for (var j = 0; j < cols.length; j++) o[cols[j]] = convertir_(cols[j], valores[i][j]);
-    filas.push(o);
+  var t = estado_t_(nombre);
+  var max = 0;
+  t.filas = valores.map(function (v, i) {
+    var o = { _i: i };
+    for (var j = 0; j < cols.length; j++) o[cols[j]] = convertir_(cols[j], v[j]);
+    if (cols[0] === 'id' && o.id > max) max = o.id;
+    return o;
+  });
+  t.base = t.filas.length;
+  t.meta = { n: t.filas.length, max: max };
+  var todos = {};
+  for (var b = 0; b * porBloque_(nombre) < t.filas.length; b++) todos[b] = true;
+  guardarBloques_(nombre, todos);
+}
+
+/** Guarda en la memoria rápida los bloques indicados y el resumen de la hoja. */
+function guardarBloques_(nombre, bloques) {
+  var t = estado_t_(nombre), R = porBloque_(nombre), datos = {};
+  try {
+    for (var b in bloques) {
+      var desde = Number(b) * R;
+      datos[claveBloque_(nombre, b)] = JSON.stringify(t.filas.slice(desde, desde + R).map(function (o) { return aFila_(nombre, o); }));
+    }
+    datos[claveMeta_(nombre)] = JSON.stringify(t.meta);
+    cache_().putAll(datos, CACHE_SEGUNDOS);
+  } catch (e) {
+    // Si no entra en la memoria rápida, se borra el resumen y la próxima vez se lee la planilla.
+    try { borrarCacheTabla_(nombre); } catch (e2) { /* nada */ }
   }
-  _cache[nombre] = filas;
-  return filas;
+}
+
+function leer_(nombre) {
+  var t = estado_t_(nombre);
+  if (!t.filas) {
+    // Si ya se agregaron filas en modo "solo agregar", se suman después de leer la hoja.
+    var pendientes = t.nuevas, maxPrevio = t.meta ? t.meta.max : 0;
+    t.meta = null;
+    precargar_([nombre], null);
+    pendientes.forEach(function (o) { o._i = t.filas.length; t.filas.push(o); });
+    t.meta.n = t.filas.length;
+    t.meta.max = Math.max(t.meta.max || 0, maxPrevio || 0);
+  }
+  return t.filas;
+}
+
+/** Asegura el resumen (cantidad de filas y último número) sin leer la hoja entera. */
+function metaDe_(nombre) {
+  var t = estado_t_(nombre);
+  if (t.meta) return t.meta;
+  var raw = cache_().get(claveMeta_(nombre));
+  if (raw) { t.meta = JSON.parse(raw); t.base = t.meta.n; return t.meta; }
+  leer_(nombre);
+  return t.meta;
 }
 
 function buscar_(nombre, id) {
@@ -246,37 +424,88 @@ function buscar_(nombre, id) {
   return null;
 }
 
-/** Agrega filas nuevas. Si la hoja tiene "id", lo asigna solo. */
+/** Agrega filas nuevas (se guardan al final de la acción). Si la hoja tiene "id", lo asigna solo. */
 function insertar_(nombre, objetos) {
   if (!objetos.length) return objetos;
-  var filas = leer_(nombre);
+  var t = estado_t_(nombre);
+  var meta = metaDe_(nombre);
   var cols = ESQUEMA[nombre];
-  var h = hoja_(nombre);
   if (cols[0] === 'id') {
-    var max = 0;
-    for (var i = 0; i < filas.length; i++) if (filas[i].id > max) max = filas[i].id;
-    for (var k = 0; k < objetos.length; k++) objetos[k].id = ++max;
+    var max = meta.max || 0;
+    if (t.filas) t.filas.forEach(function (f) { if (f.id > max) max = f.id; });
+    objetos.forEach(function (o) { o.id = ++max; });
+    meta.max = max;
   }
-  var inicio = Math.max(h.getLastRow(), 1) + 1;
-  var matriz = objetos.map(function (o) { return cols.map(function (c) { return aCelda_(c, o[c]); }); });
-  var rango = h.getRange(inicio, 1, objetos.length, cols.length);
-  rango.setNumberFormats(objetos.map(function () { return formatos_(cols); }));
-  rango.setValues(matriz);
-  for (var m = 0; m < objetos.length; m++) {
-    var copia = { _fila: inicio + m };
-    for (var c = 0; c < cols.length; c++) copia[cols[c]] = objetos[m][cols[c]] === undefined ? convertir_(cols[c], '') : objetos[m][cols[c]];
-    filas.push(copia);
-    objetos[m]._fila = copia._fila;
-  }
+  objetos.forEach(function (o) {
+    cols.forEach(function (c) { if (o[c] === undefined) o[c] = convertir_(c, ''); });
+    o._i = meta.n++;
+    if (t.filas) t.filas.push(o);
+    t.nuevas.push(o);
+  });
   return objetos;
 }
 
-/** Guarda los cambios de una fila que ya existe (obj debe venir de leer_). */
+/** Marca una fila ya existente para guardarla al final de la acción. */
 function actualizar_(nombre, obj) {
-  var cols = ESQUEMA[nombre];
-  var rango = hoja_(nombre).getRange(obj._fila, 1, 1, cols.length);
-  rango.setNumberFormats([formatos_(cols)]);
-  rango.setValues([cols.map(function (c) { return aCelda_(c, obj[c]); })]);
+  var t = estado_t_(nombre);
+  if (obj._i < t.base) t.sucias[obj._i] = true;
+}
+
+/** Escribe en la planilla todo lo pendiente: una tanda por hoja. Después actualiza la memoria rápida. */
+function guardarCambios_() {
+  var hubo = false;
+  for (var nombre in _t) {
+    var t = _t[nombre];
+    var sucias = Object.keys(t.sucias).map(Number);
+    if (!sucias.length && !t.nuevas.length) continue;
+    hubo = true;
+    var h = hoja_(nombre), cols = ESQUEMA[nombre], celdas = function (o) { return cols.map(function (c) { return aCelda_(c, o[c]); }); };
+    if (sucias.length) {
+      var desde = Math.min.apply(null, sucias), hasta = Math.max.apply(null, sucias);
+      h.getRange(desde + 2, 1, hasta - desde + 1, cols.length).setValues(t.filas.slice(desde, hasta + 1).map(celdas));
+    }
+    if (t.nuevas.length) {
+      h.getRange(t.base + 2, 1, t.nuevas.length, cols.length).setValues(t.nuevas.map(celdas));
+    }
+    var R = porBloque_(nombre), bloques = {};
+    if (t.filas) {
+      sucias.forEach(function (i) { bloques[Math.floor(i / R)] = true; });
+      t.nuevas.forEach(function (o) { bloques[Math.floor(o._i / R)] = true; });
+      guardarBloques_(nombre, bloques);
+      t.base = t.filas.length;
+    } else {
+      agregarABloques_(nombre, t);
+      t.base = t.meta.n;
+    }
+    t.sucias = {};
+    t.nuevas = [];
+  }
+  if (hubo) SpreadsheetApp.flush();
+}
+
+/** Modo "solo agregar": suma las filas nuevas al último bloque guardado sin leer los demás. */
+function agregarABloques_(nombre, t) {
+  var R = porBloque_(nombre), c = cache_();
+  try {
+    var bloques = {};
+    var primero = Math.floor(t.base / R);
+    if (t.base % R) {
+      var raw = c.get(claveBloque_(nombre, primero));
+      var previas = raw ? JSON.parse(raw) : null;
+      if (!previas || previas.length !== t.base % R) { borrarCacheTabla_(nombre); return; }
+      bloques[primero] = previas;
+    }
+    t.nuevas.forEach(function (o) {
+      var b = Math.floor(o._i / R);
+      (bloques[b] = bloques[b] || []).push(aFila_(nombre, o));
+    });
+    var datos = {};
+    for (var b in bloques) datos[claveBloque_(nombre, b)] = JSON.stringify(bloques[b]);
+    datos[claveMeta_(nombre)] = JSON.stringify(t.meta);
+    c.putAll(datos, CACHE_SEGUNDOS);
+  } catch (e) {
+    try { borrarCacheTabla_(nombre); } catch (e2) { /* nada */ }
+  }
 }
 
 function config_(clave, porDefecto) {
@@ -297,18 +526,45 @@ function guardarConfig_(clave, valor) {
 // Sesiones y acceso
 // =====================================================================
 
+// Las sesiones se guardan en las propiedades del script (permanente) y además en la
+// memoria rápida, que se consulta junto con las hojas en un solo pedido.
+
+function guardarSesion_(token, datos) {
+  var raw = JSON.stringify(datos);
+  PropertiesService.getScriptProperties().setProperty('s_' + token, raw);
+  try { cache_().put(CACHE_PREFIJO + 's_' + token, raw, CACHE_SEGUNDOS); } catch (e) { /* nada */ }
+  _sesionCache[token] = raw;
+}
+
+function leerSesion_(token) {
+  if (!token) return null;
+  var raw = _sesionCache[token];
+  if (!raw) {
+    raw = PropertiesService.getScriptProperties().getProperty('s_' + token);
+    if (raw) { try { cache_().put(CACHE_PREFIJO + 's_' + token, raw, CACHE_SEGUNDOS); } catch (e) { /* nada */ } }
+  }
+  return raw ? JSON.parse(raw) : null;
+}
+
+function borrarSesion_(token) {
+  PropertiesService.getScriptProperties().deleteProperty('s_' + token);
+  try { cache_().remove(CACHE_PREFIJO + 's_' + token); } catch (e) { /* nada */ }
+}
+
 function sesion_(token) {
-  var props = PropertiesService.getScriptProperties();
-  var raw = token ? props.getProperty('s_' + token) : null;
+  var s = leerSesion_(token);
   var vencida = aviso_('Su sesión terminó. Vuelva a ingresar.');
   vencida.sesion = true;
-  if (!raw) throw vencida;
-  var s = JSON.parse(raw);
-  if (s.e < Date.now()) { props.deleteProperty('s_' + token); throw vencida; }
+  if (!s) throw vencida;
+  if (s.e < Date.now()) { borrarSesion_(token); throw vencida; }
   var u = buscar_('Usuarios', s.u);
   if (!u || !u.activo) throw vencida;
+  return contexto_(u, s.s, token);
+}
+
+function contexto_(u, sucursalElegida, token) {
   var esAdmin = u.rol === 'admin';
-  var suc = esAdmin ? (s.s || u.sucursal_id) : u.sucursal_id;
+  var suc = esAdmin ? (sucursalElegida || u.sucursal_id) : u.sucursal_id;
   var fila = buscar_('Sucursales', suc);
   if (!fila || !fila.activo) {
     var activas = leer_('Sucursales').filter(function (x) { return x.activo; });
@@ -331,8 +587,14 @@ function crearSesion_(usuarioId, sucursalId) {
     }
   }
   var token = Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '');
-  props.setProperty('s_' + token, JSON.stringify({ u: usuarioId, s: sucursalId, e: Date.now() + DIAS_SESION * 86400000 }));
+  guardarSesion_(token, { u: usuarioId, s: sucursalId, e: Date.now() + DIAS_SESION * 86400000 });
   return token;
+}
+
+/** Respuesta de ingreso: el token y todo lo que la pantalla necesita para arrancar. */
+function ingresoCompleto_(u, sucursalId) {
+  var token = crearSesion_(u.id, sucursalId);
+  return { token: token, yo: yo_({}, contexto_(u, sucursalId, token)) };
 }
 
 function necesitaSucursal_(ctx) {
@@ -362,18 +624,18 @@ function configurar_(d) {
   guardarConfig_('negocio', texto_(d.negocio) || 'Mi negocio');
   var suc = insertar_('Sucursales', [{ nombre: texto_(d.sucursal) || 'Sucursal principal', direccion: '', telefono: '', activo: 1, creado: ahora_() }])[0];
   var u = insertar_('Usuarios', [{ nombre: nombre, usuario: usuario, clave: hashClave_(clave), rol: 'admin', sucursal_id: suc.id, activo: 1, creado: ahora_() }])[0];
-  return { token: crearSesion_(u.id, suc.id) };
+  return ingresoCompleto_(u, suc.id);
 }
 
 function ingresar_(d) {
   var usuario = texto_(d.usuario).toLowerCase();
   var u = leer_('Usuarios').filter(function (x) { return String(x.usuario).toLowerCase() === usuario && x.activo; })[0];
   if (!u || !verificarClave_(d.clave || '', u.clave)) throw aviso_('Usuario o contraseña incorrectos.');
-  return { token: crearSesion_(u.id, u.sucursal_id) };
+  return ingresoCompleto_(u, u.sucursal_id);
 }
 
 function salir_(d, ctx) {
-  PropertiesService.getScriptProperties().deleteProperty('s_' + ctx.token);
+  borrarSesion_(ctx.token);
   return true;
 }
 
@@ -392,11 +654,10 @@ function cambiarSucursal_(d, ctx) {
   var id = idONull_(d.sucursal_id);
   var s = buscar_('Sucursales', id);
   if (!s || !s.activo) throw aviso_('Sucursal no encontrada.');
-  var props = PropertiesService.getScriptProperties();
-  var datos = JSON.parse(props.getProperty('s_' + ctx.token));
+  var datos = leerSesion_(ctx.token);
   datos.s = id;
-  props.setProperty('s_' + ctx.token, JSON.stringify(datos));
-  return true;
+  guardarSesion_(ctx.token, datos);
+  return yo_({}, contexto_(buscar_('Usuarios', ctx.usuario.id), id, ctx.token));
 }
 
 function guardarNegocio_(d) {
@@ -429,7 +690,7 @@ function ordenarPorNombre_(a, b) {
 
 function limpiarFila_(f) {
   var o = {};
-  for (var k in f) if (k !== '_fila' && k !== 'clave') o[k] = f[k];
+  for (var k in f) if (k.charAt(0) !== '_' && k !== 'clave') o[k] = f[k];
   return o;
 }
 
@@ -450,7 +711,7 @@ function guardar_(d, ctx) {
   if (!fila) fila = { activo: 1, creado: ahora_() };
   for (var i = 0; i < t.campos.length; i++) fila[t.campos[i]] = texto_(datos[t.campos[i]]);
   fila.activo = datos.activo === undefined || datos.activo ? 1 : 0;
-  if (fila._fila) actualizar_(t.hoja, fila); else insertar_(t.hoja, [fila]);
+  if (fila._i !== undefined) actualizar_(t.hoja, fila); else insertar_(t.hoja, [fila]);
   return limpiarFila_(fila);
 }
 
@@ -486,7 +747,7 @@ function guardarUsuario_(d, ctx) {
   if (!fila) throw aviso_('Usuario no encontrado.');
   fila.nombre = nombre; fila.usuario = usuario; fila.rol = rol; fila.sucursal_id = sucursalId; fila.activo = activo;
   if (clave) fila.clave = hashClave_(clave);
-  if (fila._fila) actualizar_('Usuarios', fila); else insertar_('Usuarios', [fila]);
+  if (fila._i !== undefined) actualizar_('Usuarios', fila); else insertar_('Usuarios', [fila]);
   return true;
 }
 
@@ -511,6 +772,15 @@ function cambiarStock_(productoId, sucursalId, delta, tipo, detalle, usuarioId, 
   if (f) { f.cantidad += delta; actualizar_('Stock', f); }
   else insertar_('Stock', [{ producto_id: productoId, sucursal_id: sucursalId, cantidad: delta }]);
   lote.push({ fecha: ahora_(), producto_id: productoId, sucursal_id: sucursalId, cantidad: delta, tipo: tipo, detalle: detalle, usuario_id: usuarioId });
+}
+
+/** Todo lo que necesita la pantalla de vender, en un solo viaje. */
+function pantallaVender_(d, ctx) {
+  return {
+    productos: listarProductos_({}, ctx),
+    clientes: listar_({ tabla: 'clientes' }),
+    cajaAbierta: !!(ctx.sucursalId && turnoAbierto_(ctx.sucursalId))
+  };
 }
 
 function listarProductos_(d, ctx) {
@@ -555,7 +825,7 @@ function guardarProducto_(d, ctx) {
   var fila = id ? buscar_('Productos', id) : { creado: ahora_() };
   if (!fila) throw aviso_('Producto no encontrado.');
   for (var k in datos) fila[k] = datos[k];
-  if (fila._fila) {
+  if (fila._i !== undefined) {
     actualizar_('Productos', fila);
   } else {
     insertar_('Productos', [fila]);
@@ -681,7 +951,7 @@ function vender_(d, ctx) {
     metodo_pago: pagos.map(function (p) { return p.metodo; }).join(' + '), notas: texto_(d.notas),
     anulada: 0, anulada_por: null, anulada_fecha: '', pagos: JSON.stringify(pagos)
   }])[0];
-  insertar_('VentaItems', lineas.map(function (l) {
+  var items = insertar_('VentaItems', lineas.map(function (l) {
     return { venta_id: venta.id, producto_id: l.p.id, nombre: l.p.nombre, cantidad: l.cantidad, precio: l.p.precio_venta, costo: l.p.precio_costo, subtotal: l.sub };
   }));
   var lote = [];
@@ -690,7 +960,11 @@ function vender_(d, ctx) {
   pagos.forEach(function (p) {
     if (p.monto > 0) movimientoCaja_({ sucursalId: suc, usuarioId: ctx.usuario.id, tipo: 'ingreso', origen: 'venta', concepto: 'Venta N° ' + venta.id, monto: p.monto, metodo: p.metodo, ventaId: venta.id });
   });
-  return detalleVenta_(venta.id);
+  // Se arma la respuesta con lo que ya está en memoria, sin volver a leer el historial.
+  var o = detalleDe_(venta, items);
+  o.stock = {};
+  lineas.forEach(function (l) { o.stock[l.p.id] = stockDe_(l.p.id, suc); });
+  return o;
 }
 
 /**
@@ -726,6 +1000,10 @@ function pagosDe_(v) {
 function detalleVenta_(id) {
   var v = buscar_('Ventas', id);
   if (!v) throw aviso_('Venta no encontrada.');
+  return detalleDe_(v, leer_('VentaItems').filter(function (i) { return i.venta_id === id; }));
+}
+
+function detalleDe_(v, items) {
   var o = limpiarFila_(v);
   var s = buscar_('Sucursales', v.sucursal_id), u = buscar_('Usuarios', v.usuario_id);
   var c = v.cliente_id ? buscar_('Clientes', v.cliente_id) : null;
@@ -735,7 +1013,7 @@ function detalleVenta_(id) {
   o.cliente = c ? c.nombre : '';
   o.anulada_por_nombre = a ? a.nombre : '';
   o.pagos = pagosDe_(v);
-  o.items = leer_('VentaItems').filter(function (i) { return i.venta_id === id; }).map(limpiarFila_);
+  o.items = items.map(limpiarFila_);
   o.negocio = config_('negocio', 'Mi negocio');
   return o;
 }

@@ -24,10 +24,12 @@ function hojaObj(nombre) {
     getRange(f, c, nf = 1, nc = 1) {
       return {
         getValues() {
+          contadorHoja.lecturas++;
           const d = datos();
           return Array.from({ length: nf }, (_, i) => Array.from({ length: nc }, (_, j) => { const fila = d[f - 1 + i]; const v = fila ? fila[c - 1 + j] : ''; return v == null ? '' : v; }));
         },
         setValues(m) {
+          contadorHoja.escrituras++;
           const d = datos();
           m.forEach((fila, i) => {
             while (d.length < f + i) d.push([]);
@@ -59,6 +61,19 @@ function formatDate(fecha, zona, formato) {
   return formato.replace('yyyy', p.year).replace('MM', p.month).replace('dd', p.day).replace('HH', p.hour).replace('mm', p.minute).replace('ss', p.second);
 }
 
+// Imitación de CacheService (la memoria rápida de Google). Se cuenta cuántas veces se usa
+// la planilla para poder medir la mejora.
+const cacheMapa = new Map();
+const memoriaRapida = {
+  get: (k) => (cacheMapa.has(k) ? cacheMapa.get(k) : null),
+  getAll: (ks) => Object.fromEntries(ks.filter((k) => cacheMapa.has(k)).map((k) => [k, cacheMapa.get(k)])),
+  put: (k, v) => { if (typeof v !== 'string' || v.length > 100000) throw new Error('valor de caché inválido'); cacheMapa.set(k, v); },
+  putAll: (o) => { for (const [k, v] of Object.entries(o)) memoriaRapida.put(k, v); },
+  remove: (k) => cacheMapa.delete(k),
+  removeAll: (ks) => ks.forEach((k) => cacheMapa.delete(k)),
+};
+const contadorHoja = { lecturas: 0, escrituras: 0 };
+
 const contexto = vm.createContext({
   console,
   SpreadsheetApp: { getActive: () => ss, flush: () => guardar() },
@@ -77,14 +92,15 @@ const contexto = vm.createContext({
     }),
   },
   LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock: () => {} }) },
+  CacheService: { getScriptCache: () => memoriaRapida },
   HtmlService: {},
 });
 vm.runInContext(fs.readFileSync(path.join(RAIZ, 'Codigo.gs'), 'utf8'), contexto, { filename: 'Codigo.gs' });
-vm.runInContext('_cache = {}; instalarHojas_();', contexto);
+vm.runInContext('instalarHojas_();', contexto);
 guardar();
 
 function llamar(args) {
-  vm.runInContext('_cache = {};', contexto); // en Google cada llamada empieza de cero
+  vm.runInContext('_t = {}; _hojas = {}; _sesionCache = {}; _lock = null; _zona = null;', contexto); // en Google cada llamada empieza de cero
   return contexto.api(...args);
 }
 
@@ -97,6 +113,14 @@ window.google = { script: { get run() {
 </script>`;
 
 http.createServer((req, res) => {
+  if (req.url === '/limpiar') {
+    cacheMapa.clear();
+    res.writeHead(200); return res.end('ok');
+  }
+  if (req.url === '/contador') {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    return res.end(JSON.stringify(contadorHoja));
+  }
   if (req.method === 'POST' && req.url === '/run') {
     let cuerpo = '';
     req.on('data', (c) => { cuerpo += c; });
@@ -104,7 +128,7 @@ http.createServer((req, res) => {
       let salida;
       try { salida = llamar(JSON.parse(cuerpo)); } catch (e) { console.error(e); res.writeHead(500); return res.end(String(e)); }
       res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
-      res.end(salida);
+      setTimeout(() => res.end(salida), Number(process.env.SIM_DEMORA) || 0); // SIM_DEMORA imita la demora de Google
     });
     return;
   }
