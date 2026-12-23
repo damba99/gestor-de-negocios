@@ -33,6 +33,8 @@ service cloud.firestore {
       // Su propio perfil: solo el nombre (la contraseña la maneja Firebase Authentication).
       allow update: if jefe() && uid == request.auth.uid && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['nombre']);
     }
+    // responsive: habilita el uso desde teléfonos. Solo lo cambia el administrador.
+    match /ajustes/{id} { allow read: if activo(); allow create, update: if admin() && request.resource.data.responsive is bool; }
     match /sucursales/{id} { allow read: if activo(); allow create, update: if jefe(); allow create: if inicio(); }
     match /proveedores/{id} { allow read: if activo(); allow create, update: if jefe(); }
     match /clientes/{id} { allow read, create, update: if activo(); }

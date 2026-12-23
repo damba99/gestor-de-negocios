@@ -112,10 +112,18 @@ async function contexto() {
 const conSucursal = (c) => c.suc || falla('Su sucursal no está activa. Consulte al administrador.');
 const filtroSuc = (d, c) => (!c.esAdmin ? conSucursal(c) : !d.sucursal || d.sucursal === 'todas' ? null : idONull(d.sucursal));
 
+/** ajustes/app.responsive: si los que no son administrador pueden entrar desde un teléfono. */
+const responsive = async () => (await lista('ajustes')).some((x) => x._doc === 'app' && x.responsive === true);
+async function cambiarResponsive(d, c) {
+  if (c.usuario.rol !== 'admin') falla('No tiene permiso para hacer esto.');
+  await setDoc(ref('ajustes', 'app'), { responsive: d.valor === true });
+  return true;
+}
+
 async function yo(d, c) {
   const { id, nombre, usuario, rol, sucursal_id } = c.usuario;
   const sucs = (await sucursales()).filter((s) => s.activo).sort(porNombre).map((s) => ({ id: s.id, nombre: s.nombre }));
-  return { usuario: { id, nombre, usuario, rol, sucursal_id }, esAdmin: c.esAdmin, sucursalId: c.suc, sucursales: sucs, negocio: NEGOCIO, metodos: METODOS };
+  return { usuario: { id, nombre, usuario, rol, sucursal_id }, esAdmin: c.esAdmin, sucursalId: c.suc, sucursales: sucs, negocio: NEGOCIO, metodos: METODOS, responsive: await responsive() };
 }
 
 function validarUsuario(nombre, usuario) {
@@ -643,6 +651,7 @@ const CON_SESION = {
   caja, abrirCaja, cerrarCaja, movimientoCaja, historialCaja, perfil,
 };
 const SOLO_ADMIN = {
+  responsive: cambiarResponsive,
   cambiarSucursal, usuarios: listarUsuarios, guardarUsuario, guardarProducto, ajustarStock, transferirStock, anularVenta,
   comprar, compras: listarCompras, compra: verCompra, tablero,
 };

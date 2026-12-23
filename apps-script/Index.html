@@ -804,6 +804,7 @@ async function mostrarVista() {
   E.vistaActual = id;
   E.nav = (E.nav || 0) + 1;
   const main = $('#principal');
+  if (!main) return;
   main.innerHTML = cargando();
   try { await VISTAS[id](main); }
   catch (e) { main.innerHTML = `<div class="panel vacio"><p>${esc(e.message)}</p><button class="boton principal" onclick="mostrarVista()">Intentar de nuevo</button></div>`; }
