@@ -3,3 +3,4 @@ node_modules/
 servidor/datos/
 .firebase/
 firebase/public/index.html
+firebase-debug.log
