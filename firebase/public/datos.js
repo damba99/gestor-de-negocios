@@ -173,6 +173,20 @@ async function guardarNegocio(d) {
   return true;
 }
 
+/**
+ * Guarda todo junto o nada. Si otra persona guardó en el mismo instante, los datos leídos quedan viejos y las
+ * reglas rechazan el cambio como falta de permiso: se vuelve a leer y se reintenta, con esperas al azar para no chocar.
+ */
+async function transaccion(fn) {
+  for (let intento = 1; ; intento++) {
+    try { return await runTransaction(db, fn, { maxAttempts: 10 }); } catch (e) {
+      const choque = ['permission-denied', 'aborted', 'failed-precondition', 'already-exists'].includes(e.code);
+      if (!choque || intento === 12 || !(await fichaActiva())) throw e;
+      await new Promise((r) => setTimeout(r, 50 + Math.random() * 150 * Math.min(intento, 5)));
+    }
+  }
+}
+
 // ---------- números correlativos ----------
 /** Dentro de una transacción: lee el contador (hay que llamarlo antes de escribir). */
 async function siguiente(t, nombre) {
@@ -202,7 +216,7 @@ async function guardar(d, c) {
   f.activo = activoDe(x);
   const id = idONull(x.id);
   if (id) { await updateDoc(ref(d.tabla, id), f); return { ...f, id }; }
-  return runTransaction(db, async (t) => {
+  return transaccion(async (t) => {
     const num = await siguiente(t, d.tabla);
     const fila = { ...f, id: num.n, creado: ahora() };
     num.guardar();
@@ -254,7 +268,7 @@ async function guardarUsuario(d, c) {
   // persona sin un servidor, así que la cuenta anterior queda sin acceso y la reemplaza esta.
   const email = cuentaDe(usuario);
   const uid = await crearCuenta(email, clave);
-  await runTransaction(db, async (t) => {
+  await transaccion(async (t) => {
     const num = previo ? null : await siguiente(t, 'usuarios');
     if (num) num.guardar();
     t.set(ref('usuarios', uid), { ...f, id: previo ? previo.id : num.n, creado: previo?.creado || ahora() });
@@ -302,7 +316,7 @@ async function guardarProducto(d, c) {
   if (f.es_replica && !f.replica_de) falla('Indique de qué perfume es réplica.');
   const id = idONull(d.id);
   if (id) { await updateDoc(ref('productos', id), f); return { id }; }
-  return runTransaction(db, async (t) => {
+  return transaccion(async (t) => {
     const num = await siguiente(t, 'productos');
     const inicial = c.suc ? Math.max(0, entero(d.stock_inicial)) : 0;
     const p = { ...f, id: num.n, creado: ahora(), stock: inicial ? { [c.suc]: inicial } : {} };
@@ -326,7 +340,7 @@ async function ajustarStock(d, c) {
   const pid = idONull(d.producto_id), suc = idONull(d.sucursal_id) || c.suc, nueva = entero(d.cantidad);
   if (!pid || !suc) falla('Falta el producto o la sucursal.');
   if (nueva < 0) falla('La cantidad no puede ser negativa.');
-  await runTransaction(db, async (t) => {
+  await transaccion(async (t) => {
     const [p] = await leerProductos(t, [pid]);
     const delta = nueva - stockEn(p, suc);
     if (!delta) return;
@@ -342,7 +356,7 @@ async function transferirStock(d, c) {
   if (desde === hacia) falla('Elija dos sucursales distintas.');
   if (cant <= 0) falla('Indique cuántas unidades pasar.');
   const sucs = await sucursales();
-  await runTransaction(db, async (t) => {
+  await transaccion(async (t) => {
     const [p] = await leerProductos(t, [pid]);
     const hay = stockEn(p, desde);
     if (hay < cant) falla(`En la sucursal de origen solo hay ${hay} unidades.`);
@@ -401,7 +415,7 @@ async function caja(d, c) {
 async function abrirCaja(d, c) {
   const suc = conSucursal(c);
   if (!(await getDocsFromServer(turnosDe(suc))).empty) falla('La caja ya está abierta.');
-  await runTransaction(db, async (t) => {
+  await transaccion(async (t) => {
     const num = await siguiente(t, 'caja_turnos');
     num.guardar();
     t.set(ref('caja_turnos', num.n), { id: num.n, sucursal_id: suc, usuario_apertura: c.usuario.id, fecha_apertura: ahora(), monto_inicial: Math.max(0, red(numero(d.monto_inicial))), abierta: 1, notas: '' });
@@ -473,7 +487,7 @@ async function detalle(v) {
 
 async function vender(d, c) {
   const suc = conSucursal(c), pedido = agrupar(d.items);
-  const { venta, stock } = await runTransaction(db, async (t) => {
+  const { venta, stock } = await transaccion(async (t) => {
     const [num, prods] = await Promise.all([siguiente(t, 'ventas'), leerProductos(t, pedido.map((i) => i.id))]);
     const items = prods.map((p, k) => {
       const cantidad = pedido[k].cantidad, hay = stockEn(p, suc);
@@ -520,7 +534,7 @@ async function verVenta(d) {
 
 async function anularVenta(d, c) {
   const id = idONull(d.id);
-  await runTransaction(db, async (t) => {
+  await transaccion(async (t) => {
     const v = (await t.get(ref('ventas', id))).data() || falla('Venta no encontrada.');
     if (v.anulada) falla('Esta venta ya estaba anulada.');
     const prods = await leerProductos(t, v.items.map((i) => i.producto_id));
@@ -541,7 +555,7 @@ async function anularVenta(d, c) {
 async function comprar(d, c) {
   const suc = idONull(d.sucursal_id) || conSucursal(c), pedido = agrupar(d.items), metodo = metodoValido(d.metodo_pago);
   const proveedor_id = idONull(d.proveedor_id), prov = nombreDe(await lista('proveedores'), proveedor_id);
-  return runTransaction(db, async (t) => {
+  return transaccion(async (t) => {
     const [num, prods] = await Promise.all([siguiente(t, 'compras'), leerProductos(t, pedido.map((i) => i.id))]);
     const items = prods.map((p, k) => ({ producto_id: p.id, nombre: p.nombre, cantidad: pedido[k].cantidad, costo: pedido[k].costo, subtotal: red(pedido[k].costo * pedido[k].cantidad) }));
     const total = red(items.reduce((s, i) => s + i.subtotal, 0)), detalleCompra = 'Compra N° ' + num.n;
