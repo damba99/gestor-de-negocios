@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 356" role="img" aria-label="NSQUEEN">
+  <defs>
+    <linearGradient id="oro" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#B8863B"/><stop offset=".3" stop-color="#FBE3A2"/><stop offset=".55" stop-color="#D9A94F"/><stop offset=".8" stop-color="#F6D88F"/><stop offset="1" stop-color="#A87630"/>
+    </linearGradient>
+  </defs>
+  <g fill="none" stroke="url(#oro)">
+    <path d="M309 283A158 158 0 1 1 332 258" stroke-width="3"/>
+    <path d="M296 285A150 150 0 1 1 325 248" stroke-width="1.6"/>
+    <path d="M286 298A154 160 0 1 1 340 236" stroke-width="1.1"/>
+  </g>
+  <path fill="url(#oro)" fill-rule="evenodd" d="M200 66a104 104 0 1 1 0 208a104 104 0 1 1 0-208zM200 70c-45 0-79 43-79 100s34 100 79 100s79-43 79-100s-34-100-79-100z"/>
+  <path fill="url(#oro)" d="M192 271c42 2 68 24 104 37c30 11 56 10 82-1c-24 16-54 21-88 11c-38-11-62-34-98-47z"/>
+  <text x="200" y="196" text-anchor="middle" font-family="'Cormorant Garamond','Bodoni MT',Didot,'Times New Roman',serif" font-weight="700" font-size="84" textLength="124" lengthAdjust="spacingAndGlyphs" fill="#D8322F">NS</text>
+</svg>

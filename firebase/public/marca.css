@@ -1,0 +1,68 @@
+/* Identidad NSQUEEN: negro, dorado y rojo. Se carga después de los estilos de la app y solo cambia lo visual.
+   Texto marfil sobre negro y dorado con letra oscura, para que se lea bien. */
+:root {
+  color-scheme: dark;
+  --tinta: #F8F1E2; --tinta-2: #DDD0B6; --tenue: #BCAE93;
+  --fondo: #0C0A08; --papel: #18140F; --linea: #5E4E31; --linea-suave: #342B1C;
+  --ciruela: #E2B65F; --ciruela-osc: #F3CF86; --ciruela-claro: #2A2114; /* en esta marca: dorado */
+  --oro: #F3CF86; --oro-fondo: #33260F;
+  --verde: #63CB8E; --verde-fondo: #12301F;
+  --rojo: #FF9A90; --rojo-fondo: #43150F;
+  --foco: #FFFFFF;
+  --sobre-oro: #17110A;
+  --metal: linear-gradient(110deg, #C8963F, #F6DA95 45%, #DDAE55 75%, #C08C36);
+}
+.boton.principal, .opcion[aria-pressed="true"], .cifra.destacada { background: var(--metal); border-color: #E2B65F; color: var(--sobre-oro); }
+.boton.principal:hover:not(:disabled) { background: #F6DA95; }
+.boton.verde, .tarjeta-prod .en-carrito { color: #06170D; }
+.boton.verde:hover:not(:disabled) { background: #86DDA9; }
+.cifra.destacada .rotulo, .cifra.destacada .detalle { color: #2E210D; }
+h1, .marca { font-family: 'Cormorant Garamond', Georgia, serif; font-weight: 700; letter-spacing: .01em; }
+.marca, .logo + h1 { letter-spacing: .12em; }
+::placeholder { color: #A89A80; opacity: 1; }
+.nav .ico { filter: brightness(1.35); }
+h1 { font-size: 2.3rem; color: var(--ciruela-osc); }
+th { background: #211A11; }
+.banda.alerta { border-color: #8F6D2C; }
+.tarjeta-prod:disabled { background: #110E0A; }
+.total-ticket { border-top-color: var(--ciruela); }
+.total-monto { color: var(--ciruela-osc); }
+.tip, .aviso { background: #F8F1E2; color: #17110A; }
+.aviso.ok { background: var(--verde); color: #06170D; }
+.aviso.error { background: var(--rojo); color: #2B0704; }
+.capa { background: rgba(0, 0, 0, .75); }
+.modal, .ingreso-caja { border: 1px solid var(--linea); }
+.grafico path { fill: #E2B65F; }
+.grafico text { fill: var(--tenue); }
+.grafico line { stroke: var(--linea-suave); }
+
+/* menú */
+.riel { background: #060504; border-right: 1px solid var(--linea); }
+.riel select { background: var(--papel); border-color: var(--linea); }
+.nav a { color: var(--tinta); }
+.nav a:hover { background: var(--ciruela-claro); }
+.nav a[aria-current="page"] { background: var(--metal); color: var(--sobre-oro); }
+.quien { border-top-color: var(--linea); }
+.quien .boton { border-color: var(--linea); }
+.quien .sub { color: var(--tenue) !important; }
+.marca { text-align: center; font-size: 1.55rem; color: var(--ciruela-osc); }
+.marca small { font-family: 'Atkinson Hyperlegible', 'Segoe UI', sans-serif; color: var(--tinta-2); opacity: 1; letter-spacing: 0; }
+.marca .logo { display: block; width: 120px; margin: 0 auto .3rem; }
+
+/* ingreso: luz dorada sobre negro, como la caja de la marca */
+.ingreso-pagina {
+  background:
+    radial-gradient(60% 45% at 50% 0, rgba(214, 160, 72, .5), transparent 70%),
+    linear-gradient(118deg, transparent 38%, rgba(226, 182, 95, .16) 47%, transparent 56%),
+    linear-gradient(62deg, transparent 40%, rgba(226, 182, 95, .12) 48%, transparent 55%),
+    #080605;
+}
+.ingreso-caja { background: rgba(16, 13, 9, .94); }
+.ingreso-caja .logo { display: block; width: 210px; margin: 0 auto .8rem; }
+.ingreso-caja h1 { text-align: center; }
+@media (max-width: 860px) {
+  .riel { border-right: 0; border-bottom: 1px solid var(--linea); }
+  .marca { display: grid; grid-template-columns: auto 1fr; column-gap: .7rem; align-items: center; text-align: left; font-size: 1.35rem; }
+  .marca .logo { width: 68px; margin: 0; grid-row: 1 / 3; }
+}
+@media print { :root { color-scheme: light; } body { background: #fff; } }
