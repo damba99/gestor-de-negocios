@@ -1,0 +1,15 @@
+# Publica en Netlify la misma página que Firebase Hosting. Los datos siguen en Firebase.
+[build]
+  command = "node firebase/armar.js"
+  publish = "firebase/public"
+
+# La página pide acá la configuración pública del proyecto de Firebase.
+[[redirects]]
+  from = "/__/firebase/init.json"
+  to = "https://perfumes-5110e.web.app/__/firebase/init.json"
+  status = 200
+
+[[headers]]
+  for = "/*"
+  [headers.values]
+    Cache-Control = "no-cache"

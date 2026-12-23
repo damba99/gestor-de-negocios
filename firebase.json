@@ -1,0 +1,9 @@
+{
+  "firestore": { "database": "(default)", "location": "southamerica-east1", "rules": "firebase/firestore.rules", "indexes": "firebase/firestore.indexes.json" },
+  "auth": { "providers": { "emailPassword": true } },
+  "hosting": {
+    "public": "firebase/public",
+    "predeploy": "node firebase/armar.js",
+    "headers": [{ "source": "**", "headers": [{ "key": "Cache-Control", "value": "no-cache" }] }]
+  }
+}

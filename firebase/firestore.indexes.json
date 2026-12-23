@@ -1,0 +1,11 @@
+{
+  "indexes": [
+    { "collectionGroup": "ventas", "queryScope": "COLLECTION", "fields": [{ "fieldPath": "sucursal_id", "order": "ASCENDING" }, { "fieldPath": "fecha", "order": "DESCENDING" }] },
+    { "collectionGroup": "caja_movimientos", "queryScope": "COLLECTION", "fields": [{ "fieldPath": "sucursal_id", "order": "ASCENDING" }, { "fieldPath": "fecha", "order": "DESCENDING" }] },
+    { "collectionGroup": "caja_turnos", "queryScope": "COLLECTION", "fields": [{ "fieldPath": "abierta", "order": "ASCENDING" }, { "fieldPath": "id", "order": "DESCENDING" }] },
+    { "collectionGroup": "caja_turnos", "queryScope": "COLLECTION", "fields": [{ "fieldPath": "sucursal_id", "order": "ASCENDING" }, { "fieldPath": "abierta", "order": "ASCENDING" }, { "fieldPath": "id", "order": "DESCENDING" }] },
+    { "collectionGroup": "movimientos_stock", "queryScope": "COLLECTION", "fields": [{ "fieldPath": "producto_id", "order": "ASCENDING" }, { "fieldPath": "fecha", "order": "DESCENDING" }] },
+    { "collectionGroup": "movimientos_stock", "queryScope": "COLLECTION", "fields": [{ "fieldPath": "sucursal_id", "order": "ASCENDING" }, { "fieldPath": "producto_id", "order": "ASCENDING" }, { "fieldPath": "fecha", "order": "DESCENDING" }] }
+  ],
+  "fieldOverrides": []
+}

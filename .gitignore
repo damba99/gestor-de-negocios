@@ -1,3 +1,5 @@
 dev/datos-simulador.json
 node_modules/
 servidor/datos/
+.firebase/
+firebase/public/index.html

@@ -1,0 +1,65 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{db}/documents {
+    function ruta(p) { return /databases/$(db)/documents/$(p[0])/$(p[1]); }
+    function conSesion() { return request.auth != null; }
+    function yo() { return get(ruta(['usuarios', request.auth.uid])).data; }
+    function activo() { return conSesion() && exists(ruta(['usuarios', request.auth.uid])) && yo().activo == 1; }
+    function admin() { return activo() && yo().rol == 'admin'; }
+    // Primera vez: todavía no existe el negocio, y quien lo crea queda como administrador.
+    function inicio() { return conSesion() && !exists(ruta(['config', 'general'])); }
+    function miSucursal(s) { return admin() || (activo() && s == yo().sucursal_id); }
+    // Registros que hace una persona: con su propio usuario y en su sucursal.
+    function mio() { return miSucursal(request.resource.data.sucursal_id) && request.resource.data.usuario_id == yo().id; }
+
+    match /config/general { allow get: if true; allow create: if inicio(); allow update: if admin(); }
+    // Solo dice con qué cuenta interna entra cada usuario; no se puede listar.
+    match /accesos/{usuario} { allow get: if true; allow create, update, delete: if admin(); allow create: if inicio(); }
+    match /usuarios/{uid} {
+      allow read: if activo();
+      allow write: if admin();
+      allow create: if inicio() && uid == request.auth.uid;
+    }
+    match /sucursales/{id} { allow read: if activo(); allow create, update: if admin(); allow create: if inicio(); }
+    match /proveedores/{id} { allow read: if activo(); allow create, update: if admin(); }
+    match /clientes/{id} { allow read, create, update: if activo(); }
+    match /contadores/{id} {
+      allow read: if activo();
+      allow create: if activo() || inicio();
+      allow update: if activo() && request.resource.data.n > resource.data.n;
+    }
+
+    match /productos/{id} {
+      allow read: if activo();
+      allow create, update: if admin();
+      // El vendedor solo puede descontar stock de su sucursal; no toca precios ni datos.
+      allow update: if activo()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stock'])
+        && request.resource.data.stock.diff(resource.data.stock).affectedKeys().hasOnly([string(yo().sucursal_id)])
+        && request.resource.data.stock[string(yo().sucursal_id)] >= 0
+        && request.resource.data.stock[string(yo().sucursal_id)] < resource.data.stock[string(yo().sucursal_id)];
+    }
+    match /ventas/{id} {
+      allow read: if miSucursal(resource.data.sucursal_id);
+      allow create: if mio() && request.resource.data.anulada == 0 && request.resource.data.total >= 0;
+      allow update: if admin();
+    }
+    match /compras/{id} { allow read, create: if admin(); }
+    match /movimientos_stock/{id} { allow read: if miSucursal(resource.data.sucursal_id); allow create: if mio(); }
+    match /caja_movimientos/{id} {
+      allow read: if miSucursal(resource.data.sucursal_id);
+      allow create: if mio() && request.resource.data.monto > 0;
+    }
+    match /caja_turnos/{id} {
+      allow read: if miSucursal(resource.data.sucursal_id);
+      allow create: if miSucursal(request.resource.data.sucursal_id);
+      allow update: if miSucursal(resource.data.sucursal_id) && resource.data.abierta == 1
+        && request.resource.data.sucursal_id == resource.data.sucursal_id;
+    }
+    match /resumenes/{id} {
+      allow read: if admin();
+      allow create, update: if miSucursal(request.resource.data.sucursal_id)
+        && id == request.resource.data.dia + '_' + string(request.resource.data.sucursal_id);
+    }
+  }
+}
