@@ -66,3 +66,9 @@ th { background: #211A11; }
   .marca .logo { width: 68px; margin: 0; grid-row: 1 / 3; }
 }
 @media print { :root { color-scheme: light; } body { background: #fff; } }
+
+/* pestañas de Gestión */
+.pestanas { margin-bottom: 1.3rem; padding-bottom: 1.1rem; border-bottom: 1px solid var(--linea); }
+.pestanas .opcion { display: inline-flex; align-items: center; gap: .5rem; text-decoration: none; color: var(--tinta); }
+.pestanas .opcion[aria-current="page"] { background: var(--metal); border-color: var(--ciruela); color: var(--sobre-oro); }
+@media (max-width: 860px) { .pestanas .opcion { flex: 1 1 auto; justify-content: center; padding: .4rem .7rem; } }

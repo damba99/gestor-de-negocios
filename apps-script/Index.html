@@ -1602,7 +1602,7 @@ function vistaRegistros(tabla) {
       if (tabla === 'sucursales') { guardarYo(await api('yo')); dibujarMarco(); }
       const m = $('#principal');
       await VISTAS[tabla](m, { fresco: true }).catch((e) => aviso(e.message, 'error'));
-      $('.nav a').forEach((a) => { if (a.dataset.vista === tabla) a.setAttribute('aria-current', 'page'); });
+      $$('.nav a').forEach((a) => { if (a.dataset.vista === tabla) a.setAttribute('aria-current', 'page'); });
     };
     $('#r-buscar').oninput = (e) => { f.q = e.target.value; dibujar(); };
     const nuevo = $('#btn-nuevo');
