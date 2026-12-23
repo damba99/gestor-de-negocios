@@ -403,7 +403,13 @@ function indicadorActualizando(delta) {
  *    (cuando llegan distintos, llama a alCambiar para redibujar);
  *  - con fresco = true espera la respuesta del servidor (se usa justo después de guardar algo).
  */
-async function datosRapidos(accion, datos, alCambiar, fresco = false) {
+async function datosRapidos(...args) {
+  const nav = E.nav;
+  const data = await buscarDatos(...args);
+  // Si mientras tanto la persona pasó a otra sección, la anterior no sigue: así no pisa la pantalla nueva.
+  return E.nav === nav ? data : new Promise(() => {});
+}
+async function buscarDatos(accion, datos, alCambiar, fresco = false) {
   const k = claveDatos(accion, datos);
   const c = !fresco && leerDatos(k);
   if (c) {
@@ -796,6 +802,7 @@ async function mostrarVista() {
   $$('.nav a').forEach((a) => { if (a.dataset.vista === id) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
   $('#riel')?.classList.remove('abierto');
   E.vistaActual = id;
+  E.nav = (E.nav || 0) + 1;
   const main = $('#principal');
   main.innerHTML = cargando();
   try { await VISTAS[id](main); }

@@ -5,23 +5,36 @@ service cloud.firestore {
     function conSesion() { return request.auth != null; }
     function yo() { return get(ruta(['usuarios', request.auth.uid])).data; }
     function activo() { return conSesion() && exists(ruta(['usuarios', request.auth.uid])) && yo().activo == 1; }
+    // admin: uno solo, el dueño del sistema. encargado: maneja el negocio y a los vendedores.
     function admin() { return activo() && yo().rol == 'admin'; }
+    function jefe() { return activo() && yo().rol in ['admin', 'encargado']; }
+    // A quién puede manejar cada uno: el administrador a encargados y vendedores; el encargado solo a vendedores.
+    function manejo(rol) { return (admin() && rol in ['encargado', 'vendedor']) || (jefe() && rol == 'vendedor'); }
     // Primera vez: todavía no existe el negocio, y quien lo crea queda como administrador.
     function inicio() { return conSesion() && !exists(ruta(['config', 'general'])); }
-    function miSucursal(s) { return admin() || (activo() && s == yo().sucursal_id); }
+    function miSucursal(s) { return jefe() || (activo() && s == yo().sucursal_id); }
     // Registros que hace una persona: con su propio usuario y en su sucursal.
     function mio() { return miSucursal(request.resource.data.sucursal_id) && request.resource.data.usuario_id == yo().id; }
 
-    match /config/general { allow get: if true; allow create: if inicio(); allow update: if admin(); }
+    match /config/general { allow get: if true; allow create: if inicio(); }
     // Solo dice con qué cuenta interna entra cada usuario; no se puede listar.
-    match /accesos/{usuario} { allow get: if true; allow create, update, delete: if admin(); allow create: if inicio(); }
+    match /accesos/{usuario} { 
+      allow get: if true;
+      allow create: if inicio() || manejo(getAfter(ruta(['usuarios', request.resource.data.uid])).data.rol);
+      allow update: if manejo(get(ruta(['usuarios', resource.data.uid])).data.rol)
+        && manejo(getAfter(ruta(['usuarios', request.resource.data.uid])).data.rol);
+      allow delete: if manejo(get(ruta(['usuarios', resource.data.uid])).data.rol);
+    }
     match /usuarios/{uid} {
       allow read: if activo();
-      allow write: if admin();
-      allow create: if inicio() && uid == request.auth.uid;
+      allow create: if (inicio() && uid == request.auth.uid && request.resource.data.rol == 'admin') || manejo(request.resource.data.rol);
+      allow update: if manejo(resource.data.rol) && manejo(request.resource.data.rol) && request.resource.data.id == resource.data.id;
+      allow delete: if manejo(resource.data.rol);
+      // Su propio perfil: solo el nombre (la contraseña la maneja Firebase Authentication).
+      allow update: if jefe() && uid == request.auth.uid && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['nombre']);
     }
-    match /sucursales/{id} { allow read: if activo(); allow create, update: if admin(); allow create: if inicio(); }
-    match /proveedores/{id} { allow read: if activo(); allow create, update: if admin(); }
+    match /sucursales/{id} { allow read: if activo(); allow create, update: if jefe(); allow create: if inicio(); }
+    match /proveedores/{id} { allow read: if activo(); allow create, update: if jefe(); }
     match /clientes/{id} { allow read, create, update: if activo(); }
     match /contadores/{id} {
       allow read: if activo();
@@ -31,7 +44,7 @@ service cloud.firestore {
 
     match /productos/{id} {
       allow read: if activo();
-      allow create, update: if admin();
+      allow create, update: if jefe();
       // El vendedor solo puede descontar stock de su sucursal; no toca precios ni datos.
       allow update: if activo()
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stock'])
@@ -42,9 +55,9 @@ service cloud.firestore {
     match /ventas/{id} {
       allow read: if miSucursal(resource.data.sucursal_id);
       allow create: if mio() && request.resource.data.anulada == 0 && request.resource.data.total >= 0;
-      allow update: if admin();
+      allow update: if jefe();
     }
-    match /compras/{id} { allow read, create: if admin(); }
+    match /compras/{id} { allow read, create: if jefe(); }
     match /movimientos_stock/{id} { allow read: if miSucursal(resource.data.sucursal_id); allow create: if mio(); }
     match /caja_movimientos/{id} {
       allow read: if miSucursal(resource.data.sucursal_id);
@@ -57,7 +70,7 @@ service cloud.firestore {
         && request.resource.data.sucursal_id == resource.data.sucursal_id;
     }
     match /resumenes/{id} {
-      allow read: if admin();
+      allow read: if jefe();
       allow create, update: if miSucursal(request.resource.data.sucursal_id)
         && id == request.resource.data.dia + '_' + string(request.resource.data.sucursal_id);
     }

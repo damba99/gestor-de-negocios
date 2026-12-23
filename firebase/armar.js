@@ -49,7 +49,10 @@ html = cambiar(html, '</head>', PUENTE + '</head>');
 html = cambiar(html, '<h1>${esc(negocio)}</h1>', LOGO + '<h1>${esc(negocio)}</h1>');
 html = cambiar(html, '<h1>Bienvenido</h1>', LOGO + '<h1>Bienvenido</h1>');
 html = cambiar(html, '<div class="marca">${esc(y.negocio)}', '<div class="marca">' + LOGO + '${esc(y.negocio)}');
-html = cambiar(html, "req: true, ph: 'Por ejemplo: Perfumería Aroma'", "req: true, def: 'NSQUEEN'");
+// El nombre del negocio es fijo: no se pregunta ni se puede cambiar.
+html = cambiar(html, "{ n: 'negocio', t: 'Nombre del negocio', req: true, ph: 'Por ejemplo: Perfumería Aroma' },", '');
+html = cambiar(html, "if (tabla === 'sucursales') extra =", 'if (false) extra =');
+html = cambiar(html, '\niniciar();\n</script>', '\n' + fs.readFileSync(path.join(__dirname, 'usuarios.js'), 'utf8') + 'iniciar();\n</script>');
 html = html.replace(/Al menos 4 letras/g, 'Al menos 6 letras'); // Firebase pide 6
 fs.writeFileSync(path.join(__dirname, 'public', 'index.html'), html);
 console.log('public/index.html listo');

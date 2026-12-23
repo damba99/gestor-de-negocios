@@ -2,7 +2,7 @@
 // Las listas quedan "en vivo": se leen una vez al abrir y después solo llegan los cambios,
 // así la app es rápida, se actualiza sola y gasta pocas lecturas del plan gratuito.
 import { initializeApp, deleteApp } from 'https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js';
-import { getAuth, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut } from 'https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js';
+import { getAuth, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut, updatePassword, reauthenticateWithCredential, EmailAuthProvider } from 'https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js';
 import {
   getFirestore, collection, doc, query, where, orderBy, limit, onSnapshot, getDoc, getDocsFromServer,
   runTransaction, writeBatch, setDoc, updateDoc, increment,
@@ -13,6 +13,7 @@ const app = initializeApp(conf);
 const auth = getAuth(app);
 const db = getFirestore(app);
 
+const NEGOCIO = 'NSQUEEN';
 const METODOS = ['Efectivo', 'Tarjeta de débito', 'Tarjeta de crédito', 'Transferencia', 'Otro'];
 const GENEROS = ['Hombre', 'Mujer', 'Unisex'];
 
@@ -101,7 +102,8 @@ async function contexto() {
   }
   const u = us.find((x) => x._doc === auth.currentUser.uid);
   if (!u || !u.activo) throw new Aviso('Su usuario ya no tiene acceso. Consulte al administrador.', true);
-  const esAdmin = u.rol === 'admin';
+  // esAdmin: maneja el negocio (administrador o encargado). El administrador, además, maneja a los encargados.
+  const esAdmin = u.rol === 'admin' || u.rol === 'encargado';
   const activas = (await sucursales()).filter((s) => s.activo);
   const pedida = esAdmin ? Number(localStorage.getItem('gn_suc')) || u.sucursal_id : u.sucursal_id;
   const suc = activas.some((s) => s.id === pedida) ? pedida : esAdmin ? activas[0]?.id ?? null : null;
@@ -110,14 +112,10 @@ async function contexto() {
 const conSucursal = (c) => c.suc || falla('Su sucursal no está activa. Consulte al administrador.');
 const filtroSuc = (d, c) => (!c.esAdmin ? conSucursal(c) : !d.sucursal || d.sucursal === 'todas' ? null : idONull(d.sucursal));
 
-async function negocio() {
-  return (await getDoc(ref('config', 'general'))).data()?.negocio || 'Mi negocio';
-}
-
 async function yo(d, c) {
   const { id, nombre, usuario, rol, sucursal_id } = c.usuario;
   const sucs = (await sucursales()).filter((s) => s.activo).sort(porNombre).map((s) => ({ id: s.id, nombre: s.nombre }));
-  return { usuario: { id, nombre, usuario, rol, sucursal_id }, esAdmin: c.esAdmin, sucursalId: c.suc, sucursales: sucs, negocio: await negocio(), metodos: METODOS };
+  return { usuario: { id, nombre, usuario, rol, sucursal_id }, esAdmin: c.esAdmin, sucursalId: c.suc, sucursales: sucs, negocio: NEGOCIO, metodos: METODOS };
 }
 
 function validarUsuario(nombre, usuario) {
@@ -134,10 +132,10 @@ async function configurar(d) {
   const email = cuentaDe(usuario);
   const { user } = await createUserWithEmailAndPassword(auth, email, clave);
   const b = writeBatch(db);
-  b.set(ref('config', 'general'), { negocio: texto(d.negocio) || 'Mi negocio' });
+  b.set(ref('config', 'general'), { negocio: NEGOCIO });
   b.set(ref('sucursales', 1), { id: 1, nombre: texto(d.sucursal) || 'Sucursal principal', direccion: '', telefono: '', activo: 1, creado: ahora() });
   b.set(ref('usuarios', user.uid), { id: 1, nombre, usuario, rol: 'admin', sucursal_id: 1, activo: 1, creado: ahora() });
-  b.set(ref('accesos', usuario), { email });
+  b.set(ref('accesos', usuario), { email, uid: user.uid });
   b.set(ref('contadores', 'sucursales'), { n: 1 });
   b.set(ref('contadores', 'usuarios'), { n: 1 });
   try { await b.commit(); } catch (e) { await user.delete().catch(() => {}); throw e; }
@@ -168,9 +166,21 @@ async function cambiarSucursal(d) {
   return yo({}, await contexto());
 }
 
-async function guardarNegocio(d) {
-  await updateDoc(ref('config', 'general'), { negocio: texto(d.negocio) || falla('Escriba el nombre del negocio.') });
-  return true;
+/** Cada persona cambia su propia contraseña (y su nombre, si no es vendedor). */
+async function perfil(d, c) {
+  const nombre = c.esAdmin ? texto(d.nombre) || falla('Escriba su nombre.') : c.usuario.nombre;
+  if (d.nueva) {
+    validarClave(String(d.nueva));
+    if (!d.actual) falla('Escriba su contraseña actual.');
+    const yoMismo = auth.currentUser;
+    try { await reauthenticateWithCredential(yoMismo, EmailAuthProvider.credential(yoMismo.email, String(d.actual))); } catch (e) {
+      if (/credential|password/.test(e.code)) falla('La contraseña actual no es correcta.');
+      throw e;
+    }
+    await updatePassword(yoMismo, String(d.nueva));
+  }
+  if (nombre !== c.usuario.nombre) await updateDoc(ref('usuarios', auth.currentUser.uid), { nombre });
+  return { nombre };
 }
 
 /**
@@ -209,7 +219,7 @@ async function listar(d) {
 
 async function guardar(d, c) {
   const cols = TABLAS[d.tabla] || falla('Lista desconocida.');
-  if (d.tabla !== 'clientes' && !c.esAdmin) falla('Solo un administrador puede hacer esto.');
+  if (d.tabla !== 'clientes' && !c.esAdmin) falla('No tiene permiso para hacer esto.');
   const x = d.datos || {};
   const f = Object.fromEntries(cols.map((k) => [k, texto(x[k])]));
   if (!f.nombre) falla('El nombre es obligatorio.');
@@ -243,15 +253,16 @@ async function crearCuenta(email, clave) {
 async function guardarUsuario(d, c) {
   const id = idONull(d.id), clave = String(d.clave || '');
   const nombre = texto(d.nombre), usuario = texto(d.usuario).toLowerCase();
-  const f = { nombre, usuario, rol: d.rol === 'admin' ? 'admin' : 'vendedor', sucursal_id: idONull(d.sucursal_id), activo: activoDe(d) };
+  const dueno = c.usuario.rol === 'admin';
+  if (id === c.usuario.id) falla('Para cambiar sus propios datos use "Mi perfil".');
+  const f = { nombre, usuario, rol: dueno && d.rol === 'encargado' ? 'encargado' : 'vendedor', sucursal_id: idONull(d.sucursal_id), activo: activoDe(d) };
   validarUsuario(nombre, usuario);
   if (!f.sucursal_id) falla('Elija la sucursal donde trabaja.');
   if (!id || clave) validarClave(clave);
   const us = await usuarios();
   if (us.some((u) => u.usuario === usuario && u.id !== id)) falla('Ya existe alguien con ese usuario. Elija otro.');
-  const esMio = id === c.usuario.id;
-  if (esMio && (!f.activo || f.rol !== 'admin')) falla('No puede quitarse a sí mismo el permiso de administrador.');
   const previo = id ? us.find((u) => u.id === id) || falla('Usuario no encontrado.') : null;
+  if (previo && !dueno && previo.rol !== 'vendedor') falla('Solo el administrador puede modificar a un encargado.');
 
   // Con la misma contraseña alcanza con cambiar los datos (y el nombre con el que ingresa).
   if (previo && !clave) {
@@ -272,13 +283,12 @@ async function guardarUsuario(d, c) {
     const num = previo ? null : await siguiente(t, 'usuarios');
     if (num) num.guardar();
     t.set(ref('usuarios', uid), { ...f, id: previo ? previo.id : num.n, creado: previo?.creado || ahora() });
-    t.set(ref('accesos', usuario), { email });
+    t.set(ref('accesos', usuario), { email, uid });
     if (previo) {
       t.delete(ref('usuarios', previo._doc));
       if (previo.usuario !== usuario) t.delete(ref('accesos', previo.usuario));
     }
   });
-  if (esMio) { cortarTodo(); await signInWithEmailAndPassword(auth, email, clave); }
   return true;
 }
 
@@ -481,8 +491,8 @@ function armarPagos(d, total) {
 }
 
 async function detalle(v) {
-  const [sucs, us, cli, neg] = await Promise.all([sucursales(), usuarios(), lista('clientes'), negocio()]);
-  return { ...v, sucursal: nombreDe(sucs, v.sucursal_id), vendedor: nombreDe(us, v.usuario_id), cliente: nombreDe(cli, v.cliente_id), anulada_por_nombre: nombreDe(us, v.anulada_por), negocio: neg };
+  const [sucs, us, cli] = await Promise.all([sucursales(), usuarios(), lista('clientes')]);
+  return { ...v, sucursal: nombreDe(sucs, v.sucursal_id), vendedor: nombreDe(us, v.usuario_id), cliente: nombreDe(cli, v.cliente_id), anulada_por_nombre: nombreDe(us, v.anulada_por), negocio: NEGOCIO };
 }
 
 async function vender(d, c) {
@@ -623,17 +633,17 @@ async function tablero(d, c) {
 
 async function estado() {
   const g = await getDoc(ref('config', 'general'));
-  return { configurado: g.exists(), negocio: g.data()?.negocio || 'Mi negocio' };
+  return { configurado: g.exists(), negocio: NEGOCIO };
 }
 
 // ---------- puerta de entrada (la usa la pantalla) ----------
 const PUBLICAS = { estado, configurar, ingresar, salir };
 const CON_SESION = {
   yo, listar, guardar, productos: listarProductos, pantallaVender, inventario, movimientosStock, vender, ventas: listarVentas, venta: verVenta,
-  caja, abrirCaja, cerrarCaja, movimientoCaja, historialCaja,
+  caja, abrirCaja, cerrarCaja, movimientoCaja, historialCaja, perfil,
 };
 const SOLO_ADMIN = {
-  cambiarSucursal, guardarNegocio, usuarios: listarUsuarios, guardarUsuario, guardarProducto, ajustarStock, transferirStock, anularVenta,
+  cambiarSucursal, usuarios: listarUsuarios, guardarUsuario, guardarProducto, ajustarStock, transferirStock, anularVenta,
   comprar, compras: listarCompras, compra: verCompra, tablero,
 };
 const MENSAJES = {
@@ -651,7 +661,7 @@ export async function api(accion, token, datos) {
     else {
       const f = CON_SESION[accion] || SOLO_ADMIN[accion] || falla('Acción desconocida.');
       const c = await contexto();
-      if (SOLO_ADMIN[accion] && !c.esAdmin) falla('Solo un administrador puede hacer esto.');
+      if (SOLO_ADMIN[accion] && !c.esAdmin) falla('No tiene permiso para hacer esto.');
       data = await f(datos || {}, c);
     }
     return JSON.stringify({ ok: true, data: data ?? null });
